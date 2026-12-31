@@ -8,7 +8,7 @@ import {
   type TimingQuality,
 } from '../config/constants.ts';
 import { ShuttlePhysics } from '../physics/ShuttlePhysics.ts';
-import { solveShotVelocity } from '../physics/TrajectorySolver.ts';
+import { type ShotRealismContext, solveShotVelocity } from '../physics/TrajectorySolver.ts';
 import { FootworkController, type FootworkPreviewKind } from './FootworkSystem.ts';
 import { DynamicPostureLayer } from './DynamicPosture.ts';
 import { GlbHumanoidRig } from './GlbHumanoidRig.ts';
@@ -43,6 +43,18 @@ import {
 
 export type ShotIntent = 'clear_lift' | 'smash_drive' | 'drop_net';
 
+export interface SweetSpotReadout {
+  active: boolean;
+  landingPos: Vector3;
+  isInBounds: boolean;
+  /** 0 = far away, 1 = exact optimal sweet-spot strike moment, >1 = passing/late */
+  ringProgress: number;
+  /** Signed seconds: >0 early, 0 = dead-center sweet spot, <0 late */
+  timingDeltaSec: number;
+  state: 'approaching' | 'sweet_spot' | 'super_smash' | 'late';
+  optimalPoint: Vector3;
+}
+
 export interface PlayerShotResult {
   strokeLabel: string;
   shotType: ShotType;
@@ -54,6 +66,7 @@ export interface PlayerShotResult {
   contactPos: Vector3;
   launchVel: Vector3;
   isJump: boolean;
+  isSuperSmash: boolean;
 }
 
 export class PlayerController {
@@ -88,6 +101,13 @@ export class PlayerController {
   private pendingShotType: ShotType = 'clear';
   private pendingQuality: TimingQuality = 'perfect';
   private pendingIsJump = false;
+  private pendingIsSuperSmash = false;
+  private pendingTimingOffsetSec = 0;
+  private pendingIncomingSpeedKmh = 0;
+  private pendingPlayerSpeedMs = 0;
+  private pendingReachDistXZ = 0;
+  private pendingIsBackhandOverhead = false;
+  private sweetSpotEnabled = true;
 
   // RallyKinetics state: intercept guidance, diving saves & off-balance recovery
   private lastFootworkMode = 'idle';
@@ -112,12 +132,14 @@ export class PlayerController {
   private readonly onShotFired: (result: PlayerShotResult) => void;
   private readonly onShoeSqueak: () => void;
   private readonly onSwingWhoosh?: (shotType: ShotType) => void;
+  private readonly onSwingMiss?: (reason: string) => void;
 
   constructor(
     scene: Scene,
     onShotFired: (result: PlayerShotResult) => void,
     onShoeSqueak: () => void,
-    onSwingWhoosh?: (shotType: ShotType) => void
+    onSwingWhoosh?: (shotType: ShotType) => void,
+    onSwingMiss?: (reason: string) => void
   ) {
     this.builtInRig = new HumanoidRig(scene, false);
     this.rig = this.builtInRig;
@@ -127,6 +149,7 @@ export class PlayerController {
     this.onShotFired = onShotFired;
     this.onShoeSqueak = onShoeSqueak;
     this.onSwingWhoosh = onSwingWhoosh;
+    this.onSwingMiss = onSwingMiss;
   }
 
   public setRig(newRig: ICharacterRig): void {
@@ -376,6 +399,95 @@ export class PlayerController {
     this.serveBounds = bounds;
   }
 
+  public setSweetSpotEnabled(enabled: boolean): void {
+    this.sweetSpotEnabled = enabled;
+    if (!enabled) {
+      this.pendingIsSuperSmash = false;
+    }
+  }
+
+  public isSweetSpotEnabled(): boolean {
+    return this.sweetSpotEnabled;
+  }
+
+  /**
+   * Single-source-of-truth sweet-spot timing readout shared by the on-court concentric ring
+   * and tryRequestShot() so visual feedback always matches actual contact mechanics.
+   */
+  public evaluateIncomingSweetSpot(shuttle: ShuttlePhysics): SweetSpotReadout | null {
+    if (!shuttle.active || shuttle.lastHitter === 'player') return null;
+
+    const pred = shuttle.predictTrajectory(2.2);
+    const dtSample = 1 / 60;
+    let optimalPoint: Vector3 | null = null;
+    let tOpt = pred.timeToLand;
+    let hasOverhead = false;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < pred.points.length; i++) {
+      const pt = pred.points[i];
+      const t = i * dtSample;
+      if (pt.z < 0.30 || pt.y < 0.32 || pt.y > 2.74) continue;
+      const dist = Math.hypot(pt.x - this.position.x, pt.z - this.position.z);
+      if (pt.y >= 2.02) {
+        const score = Math.abs(pt.y - 2.28) + dist * 0.25;
+        if (!hasOverhead || score < bestScore) {
+          hasOverhead = true;
+          bestScore = score;
+          optimalPoint = pt;
+          tOpt = t;
+        }
+      } else if (!hasOverhead) {
+        const score = -pt.y * 0.65 + dist * 0.35;
+        if (score < bestScore) {
+          bestScore = score;
+          optimalPoint = pt;
+          tOpt = t;
+        }
+      }
+    }
+
+    if (!optimalPoint) {
+      optimalPoint = pred.landingPos;
+      tOpt = pred.timeToLand;
+    }
+
+    const idealLead = 0.14;
+    const timingDeltaSec = tOpt - idealLead;
+    const distToOpt = Math.hypot(optimalPoint.x - this.position.x, optimalPoint.z - this.position.z);
+    const ringProgress = MathUtils.clamp(1 - timingDeltaSec / 0.95, 0, 1.25);
+
+    let state: SweetSpotReadout['state'] = 'approaching';
+    if (timingDeltaSec < -0.075) {
+      state = 'late';
+    } else if (Math.abs(timingDeltaSec) <= 0.068 && distToOpt <= 1.15) {
+      const isForehandOverhead =
+        optimalPoint.y >= 2.02 && optimalPoint.x - this.position.x >= -0.22;
+      state = isForehandOverhead ? 'super_smash' : 'sweet_spot';
+    }
+
+    const isInBounds =
+      Math.abs(pred.landingPos.x) <= COURT.HALF_SINGLES_WIDTH &&
+      Math.abs(pred.landingPos.z) <= COURT.HALF_LENGTH;
+
+    return {
+      active: true,
+      landingPos: pred.landingPos.clone(),
+      isInBounds,
+      ringProgress,
+      timingDeltaSec,
+      state,
+      optimalPoint: optimalPoint.clone(),
+    };
+  }
+
+  public triggerEarlyWhiffSwing(intent: ShotIntent): void {
+    if (this.activeStroke) return;
+    this.startShadowSwing(intent, null);
+    this.recoveryTimer = 0.22;
+    this.onSwingMiss?.('過早揮拍 · 揮空失誤');
+  }
+
   public setServeReady(active: boolean): void {
     if (this.isServeReady === active) return;
     this.isServeReady = active;
@@ -500,6 +612,7 @@ export class PlayerController {
       contactPos: origin.clone(),
       launchVel: solved.velocity.clone(),
       isJump: false,
+      isSuperSmash: false,
     };
     this.onShotFired(result);
     return result;
@@ -586,16 +699,22 @@ export class PlayerController {
     const dx = bestPoint.x - this.position.x;
     const dz = bestPoint.z - this.position.z;
     const distXZ = Math.hypot(dx, dz);
+    const incomingSpeedKmh = shuttle.getSpeedKmh();
+    const playerSpeedMs = Math.hypot(this.velocity.x, this.velocity.z);
+    // High-speed incoming smashes/drives compress reactive horizontal reach
+    const speedReachPenalty = MathUtils.clamp((incomingSpeedKmh - 150) / 220, 0, 0.24);
+    const effectiveMaxReach = Math.max(1.18, PLAYER.REACH_RADIUS + 0.34 - speedReachPenalty);
 
-    // Case 1: Full-Stretch Diving Save only after shuttle crosses the net and is genuinely wide/low beyond normal reach
+    // Case 1: Full-Stretch Diving Save only after shuttle crosses the net, is already falling low, and is wide beyond normal reach
     if (
       foundIntercept &&
       shuttle.position.z >= 0.05 &&
-      distXZ > PLAYER.REACH_RADIUS + 0.22 &&
-      distXZ <= 2.65 &&
-      Math.abs(dx) > 1.25 &&
+      shuttle.position.y <= 1.65 &&
+      distXZ > effectiveMaxReach - 0.08 &&
+      distXZ <= 2.25 &&
+      Math.abs(dx) > 1.15 &&
       bestPoint.z >= 0.35 &&
-      bestPoint.y <= 1.25 &&
+      bestPoint.y <= 1.18 &&
       bestTime <= 0.34
     ) {
       const diveRight = dx >= 0;
@@ -619,12 +738,16 @@ export class PlayerController {
       this.pendingShotType = 'lift';
       this.pendingQuality = 'stretch';
       this.pendingIsJump = false;
+      this.pendingIncomingSpeedKmh = incomingSpeedKmh;
+      this.pendingPlayerSpeedMs = playerSpeedMs;
+      this.pendingReachDistXZ = distXZ;
+      this.pendingIsBackhandOverhead = false;
 
       const invLen = 1 / Math.max(0.01, distXZ);
-      const speed = Math.min(5.8, distXZ * 2.55);
+      const speed = Math.min(5.6, distXZ * 2.45);
       this.diveSlideVel.set(dx * invLen * speed, 0, dz * invLen * speed);
 
-      const clampedX = MathUtils.clamp(aimTarget.x, -COURT.HALF_SINGLES_WIDTH + 0.35, COURT.HALF_SINGLES_WIDTH - 0.35);
+      const clampedX = MathUtils.clamp(aimTarget.x, -COURT.HALF_SINGLES_WIDTH + 0.18, COURT.HALF_SINGLES_WIDTH - 0.18);
       this.pendingAim.set(clampedX * 0.65, 0, -5.65);
 
       this.inertializer.triggerTransition(0.10);
@@ -633,24 +756,45 @@ export class PlayerController {
       return true;
     }
 
-    // Case 2: Normal / Last-Step Guided Reach
-    if (!foundIntercept || bestDist > PLAYER.REACH_RADIUS + 0.65) {
+    // Case 2: Normal / Tight Adjustment-Step Reach
+    if (!foundIntercept || bestDist > effectiveMaxReach) {
       return false;
-    }
-
-    // Evaluate timing & contact quality
-    let quality: TimingQuality = 'perfect';
-    if (distXZ > PLAYER.REACH_RADIUS + 0.15 || bestPoint.y < 0.45) {
-      quality = 'stretch';
-    } else if (bestPoint.z < this.position.z - 0.72) {
-      quality = 'early';
-    } else if (bestPoint.z > this.position.z + 0.36) {
-      quality = 'late';
     }
 
     const isBackhand = dx < -0.22;
     const heightY = bestPoint.y;
     const nearNet = this.position.z < 2.25 || bestPoint.z < 2.15;
+    const inFront = this.position.z - bestPoint.z; // + = shuttle cleanly in front of torso
+    const ss = this.evaluateIncomingSweetSpot(shuttle);
+    const timingDeltaSec = ss ? ss.timingDeltaSec : bestTime - 0.14;
+    const inVisualSweetSpot =
+      this.sweetSpotEnabled &&
+      Boolean(ss && (ss.state === 'sweet_spot' || ss.state === 'super_smash'));
+
+    // Evaluate true biomechanical contact quality (single source of truth with on-court timing ring!)
+    let quality: TimingQuality = 'perfect';
+    if (
+      distXZ > (inVisualSweetSpot ? 1.15 : 1.02) ||
+      bestPoint.y < 0.65 ||
+      (incomingSpeedKmh > 195 && distXZ > 0.78) ||
+      playerSpeedMs > 4.6
+    ) {
+      quality = 'stretch';
+    } else if (inVisualSweetSpot) {
+      quality = 'perfect';
+    } else if (inFront < -0.14 || (isBackhand && inFront < 0.06)) {
+      quality = 'late';
+    } else if (inFront > 0.56 || bestTime > 0.22) {
+      quality = 'early';
+    }
+
+    if (this.sweetSpotEnabled && quality === 'perfect' && !inVisualSweetSpot) {
+      if (timingDeltaSec > 0.085) {
+        quality = 'early';
+      } else if (timingDeltaSec < -0.075) {
+        quality = 'late';
+      }
+    }
 
     // Pick authentic stroke & shot type from context
     let strokeId: StrokeId;
@@ -704,6 +848,24 @@ export class PlayerController {
       }
     }
 
+    // Super Smash promotion when striking a forehand overhead smash inside the golden sweet-spot window
+    let isSuperSmash = false;
+    if (
+      this.sweetSpotEnabled &&
+      shotType === 'smash' &&
+      !isBackhand &&
+      (heightY >= 2.02 || ss?.state === 'super_smash') &&
+      quality === 'perfect' &&
+      Math.abs(timingDeltaSec) <= 0.068 &&
+      distXZ <= 1.15 &&
+      playerSpeedMs <= 4.1
+    ) {
+      isSuperSmash = true;
+      // Match jump vs standing smash height to the actual shuttle height so racket head meets the cork cleanly!
+      isJump = this.position.z < 6.15 && (ss?.optimalPoint.y ?? heightY) >= 2.45;
+      strokeId = isJump ? 'fh_jump_smash' : 'fh_smash';
+    }
+
     const spec = STROKE_LIBRARY[strokeId];
     // Reject premature swings when the shuttle is still too far away in time for a natural swing tempo!
     const baseStartU = strokeId === 'fh_jump_smash' ? 0.14 : Math.max(0.18, spec.prepU);
@@ -714,15 +876,15 @@ export class PlayerController {
     this.activeStroke = spec;
     this.isDiving = false;
 
-    // Exact Stroke-Offset Root Alignment (slides feet so sweet-spot meets bestPoint!)
+    // Exact Stroke-Offset Root Alignment (tightened natural adjustment step <= 0.42m!)
     const off = STROKE_IMPACT_OFFSETS[strokeId];
     const pocketX = bestPoint.x - off.x;
     const pocketZ = bestPoint.z - off.z;
     let gx = pocketX - this.position.x;
     let gz = pocketZ - this.position.z;
     const gLen = Math.hypot(gx, gz);
-    if (gLen > 0.88) {
-      const s = 0.88 / gLen;
+    if (gLen > 0.42) {
+      const s = 0.42 / gLen;
       gx *= s;
       gz *= s;
     }
@@ -779,8 +941,8 @@ export class PlayerController {
         let egx = exPocketX - this.position.x;
         let egz = exPocketZ - this.position.z;
         const egLen = Math.hypot(egx, egz);
-        if (egLen > 0.88) {
-          const s = 0.88 / egLen;
+        if (egLen > 0.42) {
+          const s = 0.42 / egLen;
           egx *= s;
           egz *= s;
         }
@@ -800,13 +962,19 @@ export class PlayerController {
     this.pendingShotType = shotType;
     this.pendingQuality = quality;
     this.pendingIsJump = isJump;
+    this.pendingIsSuperSmash = isSuperSmash;
+    this.pendingTimingOffsetSec = timingDeltaSec;
+    this.pendingIncomingSpeedKmh = incomingSpeedKmh;
+    this.pendingPlayerSpeedMs = playerSpeedMs;
+    this.pendingReachDistXZ = distXZ;
+    this.pendingIsBackhandOverhead = isBackhand && heightY >= 1.92;
     this.inertializer.triggerTransition(0.09);
 
-    // Shape aim target intelligently within opponent's singles court
-    const clampedX = MathUtils.clamp(aimTarget.x, -COURT.HALF_SINGLES_WIDTH + 0.35, COURT.HALF_SINGLES_WIDTH - 0.35);
+    // Shape aim target closer to singles lines (higher reward, real OUT risk when timing isn't perfect)
+    const clampedX = MathUtils.clamp(aimTarget.x, -COURT.HALF_SINGLES_WIDTH + 0.18, COURT.HALF_SINGLES_WIDTH - 0.18);
     let targetZ = aimTarget.z;
     if (shotType === 'clear' || shotType === 'lift') {
-      targetZ = MathUtils.clamp(aimTarget.z < -4.2 ? aimTarget.z : -5.85, -6.35, -5.05);
+      targetZ = MathUtils.clamp(aimTarget.z < -4.2 ? aimTarget.z : -5.95, -6.48, -5.05);
     } else if (shotType === 'smash') {
       targetZ = MathUtils.clamp(aimTarget.z, -5.2, -2.1);
     } else if (shotType === 'drop') {
@@ -823,7 +991,7 @@ export class PlayerController {
     return true;
   }
 
-  private startShadowSwing(intent: ShotIntent, _shuttle: ShuttlePhysics): void {
+  private startShadowSwing(intent: ShotIntent, _shuttle: ShuttlePhysics | null): void {
     const strokeId: StrokeId =
       intent === 'smash_drive'
         ? this.grip.currentGrip === 'backhand_thumb'
@@ -919,7 +1087,7 @@ export class PlayerController {
       if (gDist < 0.04) {
         this.guideActive = false;
       } else {
-        const step = Math.min(gDist, 7.2 * dt);
+        const step = Math.min(gDist, 5.4 * dt);
         this.position.x = MathUtils.clamp(this.position.x + (gx / gDist) * step, -PLAYER.BOUNDS_X, PLAYER.BOUNDS_X);
         this.position.z = MathUtils.clamp(this.position.z + (gz / gDist) * step, PLAYER.BOUNDS_Z_MIN, PLAYER.BOUNDS_Z_MAX);
       }
@@ -1182,14 +1350,25 @@ export class PlayerController {
   }
 
   private fireShuttleAtImpact(shuttle: ShuttlePhysics, spec: StrokeSpec): void {
-    // Anchor contact strictly within 0.14m of the racket head sweet spot (zero mid-air teleports!)
-    const headPos = this.rig.getRacketHeadWorldPosition();
-    this.plannedImpactTarget.copy(headPos);
-    const contactPos = shuttle.active
-      ? shuttle.position.clone().lerp(headPos, 0.55)
-      : headPos.clone();
+    // True whiff check: never revive dead shuttles or teleport out-of-range shuttles onto the racket!
+    if (!shuttle.active) {
+      this.onSwingMiss?.('出拍過慢 · 羽球已落地');
+      return;
+    }
 
-    if (shuttle.active && contactPos.distanceTo(headPos) > 0.14) {
+    const headPos = this.rig.getRacketHeadWorldPosition();
+    const liveGap = shuttle.position.distanceTo(headPos);
+    const missThreshold = this.isDiving ? 1.35 : 1.08;
+    if (liveGap > missThreshold) {
+      this.onSwingMiss?.('揮空失誤 · 距離或時機偏差');
+      return;
+    }
+
+    // Anchor contact strictly within 0.14m of the racket head sweet spot (zero mid-air teleports!)
+    this.plannedImpactTarget.copy(headPos);
+    const contactPos = shuttle.position.clone().lerp(headPos, 0.55);
+
+    if (contactPos.distanceTo(headPos) > 0.14) {
       const dir = contactPos.clone().sub(headPos).normalize();
       contactPos.copy(headPos).addScaledVector(dir, 0.14);
     }
@@ -1197,29 +1376,44 @@ export class PlayerController {
     contactPos.y = MathUtils.clamp(contactPos.y, 0.36, this.pendingIsJump ? 2.95 : 2.75);
     contactPos.z = Math.max(0.22, contactPos.z);
 
+    const realism: ShotRealismContext = {
+      incomingSpeedKmh: Math.max(this.pendingIncomingSpeedKmh, shuttle.getSpeedKmh()),
+      playerSpeedMs: Math.max(this.pendingPlayerSpeedMs, Math.hypot(this.velocity.x, this.velocity.z)),
+      isBackhandOverhead: this.pendingIsBackhandOverhead,
+      isDiving: this.isDiving,
+      reachDistXZ: this.pendingReachDistXZ,
+      isSuperSmash: this.pendingIsSuperSmash,
+      timingOffsetSec: this.pendingTimingOffsetSec,
+    };
+
     const solved = solveShotVelocity(
       contactPos,
       this.pendingAim,
       this.pendingShotType,
       this.pendingQuality,
-      this.pendingIsJump
+      this.pendingIsJump,
+      realism
     );
 
     shuttle.launch(contactPos, solved.velocity, 'player', this.pendingShotType);
     this.triggerImpactRecoil(solved.speedKmh);
 
     this.onShotFired({
-      strokeLabel: `${spec.label}`,
+      strokeLabel: this.pendingIsSuperSmash ? '超級殺球 SUPER SMASH' : `${spec.label}`,
       shotType: this.pendingShotType,
       gripInfo: this.grip.getInfo(),
       speedKmh: solved.speedKmh,
       quality: this.pendingQuality,
-      qualityLabel: `${TIMING_LABELS[this.pendingQuality]} · ${SHOT_PROFILES[this.pendingShotType].label}`,
+      qualityLabel: this.pendingIsSuperSmash
+        ? '甜蜜點完美重扣'
+        : `${TIMING_LABELS[this.pendingQuality]} · ${solved.errorReason ?? SHOT_PROFILES[this.pendingShotType].label}`,
       netClearance: solved.netClearance,
       contactPos: contactPos.clone(),
       launchVel: solved.velocity.clone(),
       isJump: this.pendingIsJump,
+      isSuperSmash: this.pendingIsSuperSmash,
     });
+    this.pendingIsSuperSmash = false;
 
     // Keep unused intent lint-clean (available for future spin/slice modifiers)
     void this.pendingIntent;

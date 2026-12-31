@@ -1,4 +1,4 @@
-import { Vector3 } from 'three';
+import { MathUtils, Vector3 } from 'three';
 import {
   SHOT_PROFILES,
   SHUTTLE,
@@ -19,6 +19,27 @@ interface RolloutResult {
   netX: number;
 }
 
+export interface ShotRealismContext {
+  /** Incoming shuttle speed at contact (km/h); fast smashes/drives increase error pressure */
+  incomingSpeedKmh?: number;
+  /** Player horizontal movement speed at contact (m/s); running fast reduces control */
+  playerSpeedMs?: number;
+  /** True for backhand overhead strokes (weaker power generation than forehand) */
+  isBackhandOverhead?: boolean;
+  /** True for diving save (desperate defensive lift with large variance) */
+  isDiving?: boolean;
+  /** Contact distance from player root in XZ (m) */
+  reachDistXZ?: number;
+  /** True when overhead forehand smash strikes dead-center in the sweet-spot window */
+  isSuperSmash?: boolean;
+  /** Signed timing error in seconds (>0 early, 0 = dead-center sweet spot, <0 late) */
+  timingOffsetSec?: number;
+  /** Deterministic noise in [-1, 1] for tests; falls back to Math.random() * 2 - 1 */
+  rngElev?: number;
+  rngYaw?: number;
+  rngSpeed?: number;
+}
+
 export interface SolvedShot {
   velocity: Vector3;
   speedMs: number;
@@ -26,6 +47,7 @@ export interface SolvedShot {
   apexY: number;
   netClearance: number;
   predictedLanding: Vector3;
+  errorReason?: string;
 }
 
 function simulateRollout(
@@ -134,23 +156,18 @@ export function solveShotVelocity(
   targetPos: Vector3,
   shotType: ShotType,
   quality: TimingQuality = 'perfect',
-  isJumpSmash = false
+  isJumpSmash = false,
+  realism?: ShotRealismContext
 ): SolvedShot {
   const profile = SHOT_PROFILES[shotType];
   const mod = getTimingModifiers(quality, shotType);
 
-  // Subtle deterministic-safe variance for imperfect timing
   const adjustedTarget = targetPos.clone();
-  if (quality !== 'perfect') {
-    adjustedTarget.x += (Math.random() - 0.5) * 2 * mod.spreadX;
-    adjustedTarget.z += (Math.random() - 0.5) * mod.spreadZ;
-  }
-
   const dx = adjustedTarget.x - startPos.x;
   const dz = adjustedTarget.z - startPos.z;
   const targetRange = Math.max(0.4, Math.hypot(dx, dz));
-  const dirX = dx / targetRange;
-  const dirZ = dz / targetRange;
+  let dirX = dx / targetRange;
+  let dirZ = dz / targetRange;
 
   // Target elevation angle choice tailored for authentic badminton aerodynamics
   let elevDeg: number;
@@ -204,17 +221,23 @@ export function solveShotVelocity(
     let high = profile.maxSpeedMs * (isJumpSmash && shotType === 'smash' ? 1.12 : 1.35);
 
     if (shotType === 'smash') {
-      // For smash, scale speed with contact height (high jump smash launches faster & steeper!)
-      const heightBonus = Math.max(-5, Math.min(10, (startPos.y - 2.15) * 8));
-      const baseSpeed = ((isJumpSmash ? 92 : 82) + heightBonus) * mod.speedScale;
-      bestSpeed = Math.min(106, Math.max(66, baseSpeed));
+      const isSuper = Boolean(realism?.isSuperSmash);
+      // Super Smash launches into authentic BWF peak velocity (367–414 km/h) with razor-tight net margin
+      const heightBonus = isSuper
+        ? Math.max(0, Math.min(13, (startPos.y - 2.15) * 14))
+        : Math.max(-5, Math.min(10, (startPos.y - 2.15) * 8));
+      const baseSpeed = isSuper
+        ? 102 + heightBonus
+        : ((isJumpSmash ? 92 : 82) + heightBonus) * mod.speedScale;
+      bestSpeed = Math.min(isSuper ? 115 : 106, Math.max(66, baseSpeed));
+      const smashNetMargin = isSuper ? 0.065 : profile.netMargin;
 
       let eLow = (-20 * Math.PI) / 180;
       let eHigh = (14 * Math.PI) / 180;
       for (let i = 0; i < 12; i++) {
         const mid = 0.5 * (eLow + eHigh);
         const r = simulateRollout(startPos, dirX, dirZ, bestSpeed, mid);
-        const reqNet = r.crossedNet ? getNetHeightAtX(r.netX) + profile.netMargin : -99;
+        const reqNet = r.crossedNet ? getNetHeightAtX(r.netX) + smashNetMargin : -99;
         if (r.crossedNet && r.netY < reqNet) {
           eLow = mid;
         } else if (r.range < targetRange) {
@@ -226,8 +249,8 @@ export function solveShotVelocity(
         bestRes = r;
       }
       // Ensure net clearance is respected on final smash
-      if (bestRes.crossedNet && bestRes.netY < getNetHeightAtX(bestRes.netX) + 0.08) {
-        bestElev += (2.5 * Math.PI) / 180;
+      if (bestRes.crossedNet && bestRes.netY < getNetHeightAtX(bestRes.netX) + (isSuper ? 0.055 : 0.08)) {
+        bestElev += ((isSuper ? 1.6 : 2.5) * Math.PI) / 180;
         bestRes = simulateRollout(startPos, dirX, dirZ, bestSpeed, bestElev);
       }
       break;
@@ -254,10 +277,137 @@ export function solveShotVelocity(
     bestElev += (5.0 * Math.PI) / 180;
   }
 
-  // Apply gentle power variance for non-perfect timing on non-smash shots
-  if (shotType !== 'smash' && quality !== 'perfect') {
-    const variedSpeed = bestSpeed * (0.985 + 0.015 * mod.speedScale);
-    bestSpeed = variedSpeed;
+  // Physical post-solve launch-vector perturbation driven by timing, contact height, incoming speed & footwork momentum
+  const isSuperSmash = shotType === 'smash' && Boolean(realism?.isSuperSmash);
+  const incomingPressure = MathUtils.clamp(((realism?.incomingSpeedKmh ?? 0) - 115) / 185, 0, 1);
+  const momentumPressure = MathUtils.clamp(((realism?.playerSpeedMs ?? 0) - 2.3) / 3.2, 0, 1);
+  const timingOffsetSec = realism?.timingOffsetSec ?? 0;
+  const timingSeverity =
+    realism?.timingOffsetSec !== undefined && quality !== 'perfect'
+      ? MathUtils.clamp(Math.abs(timingOffsetSec) / 0.16, 0, 0.45)
+      : 0;
+  const qualitySeverity =
+    quality === 'perfect' ? 0 : quality === 'early' ? 0.42 : quality === 'late' ? 0.62 : 0.92;
+  const stress = isSuperSmash
+    ? 0
+    : MathUtils.clamp(
+        qualitySeverity +
+          timingSeverity +
+          (realism?.isDiving ? 0.18 : 0) +
+          incomingPressure * 0.42 +
+          momentumPressure * 0.28,
+        0,
+        1.45
+      );
+
+  let errorReason: string | undefined = undefined;
+  const isCleanDeterministicPerfect = (quality === 'perfect' && !realism) || isSuperSmash;
+
+  if (!isCleanDeterministicPerfect && (stress > 0.08 || (realism?.isBackhandOverhead && (shotType === 'clear' || shotType === 'lift')))) {
+    const rE = realism?.rngElev ?? (Math.random() * 2 - 1);
+    const rY = realism?.rngYaw ?? (Math.random() * 2 - 1);
+    const rS = realism?.rngSpeed ?? (Math.random() * 2 - 1);
+
+    let dElevDeg = 0;
+    let dYawDeg = 0;
+    let speedMul = 1.0;
+
+    if (shotType === 'smash') {
+      const lowContact = MathUtils.clamp((2.08 - startPos.y) / 0.55, 0, 1);
+      if (lowContact > 0.15 || quality === 'late' || quality === 'stretch') {
+        const lateClipBias = timingOffsetSec < -0.05 ? Math.min(2.6, Math.abs(timingOffsetSec) * 18) : 0;
+        dElevDeg = -lowContact * 3.4 + (quality === 'late' ? -1.8 : 0) - lateClipBias + rE * (2.6 * stress);
+        dYawDeg = rY * (3.2 * stress);
+        speedMul = 1 - stress * 0.14 - lowContact * 0.10 + rS * 0.04;
+        errorReason =
+          lowContact > 0.3
+            ? '擊球點偏低 · 難壓角度'
+            : quality === 'late'
+              ? '擊球偏晚 · 下壓失準'
+              : '勉強重殺 · 拍面偏移';
+      } else if (quality === 'early') {
+        const earlyLiftBias = timingOffsetSec > 0.06 ? Math.min(2.4, timingOffsetSec * 14) : 0;
+        dElevDeg = 1.4 + earlyLiftBias + rE * 2.2;
+        dYawDeg = rY * 2.4;
+        speedMul = 0.97 + rS * 0.05;
+        errorReason = '迎球搶早 · 殺球易偏長';
+      } else if (stress > 0.2) {
+        dElevDeg = rE * (1.8 * stress);
+        dYawDeg = rY * (2.2 * stress);
+        speedMul = 1 - stress * 0.06 + rS * 0.03;
+      }
+    } else if (shotType === 'net') {
+      const lowNet = MathUtils.clamp((1.05 - startPos.y) / 0.55, 0, 1);
+      if (stress > 0.08) {
+        dElevDeg = (quality === 'stretch' ? -2.2 : 0) - lowNet * 2.0 + rE * (5.8 * stress + lowNet * 3.5);
+        speedMul = 1 - (quality === 'stretch' ? 0.10 : 0) + rS * (0.14 * stress + lowNet * 0.08);
+        dYawDeg = rY * (4.5 * stress);
+        errorReason =
+          lowNet > 0.35
+            ? '低點放網 · 過網容錯極低'
+            : momentumPressure > 0.45
+              ? '急跑上網 · 手感失穩'
+              : '網前微控偏差';
+      }
+    } else if (shotType === 'drop') {
+      const lateClipBias = timingOffsetSec < -0.05 ? Math.min(2.2, Math.abs(timingOffsetSec) * 16) : 0;
+      dElevDeg = (quality === 'late' || quality === 'stretch' ? -1.4 : 0) - lateClipBias + rE * (3.4 * stress);
+      speedMul = 1 - stress * 0.10 + rS * (0.10 * stress);
+      dYawDeg = rY * (3.6 * stress);
+      errorReason = quality === 'stretch' ? '勉強切球 · 切面不穩' : '切球控力偏差';
+    } else if (shotType === 'drive') {
+      const lowDrive = MathUtils.clamp((1.42 - startPos.y) / 0.5, 0, 1);
+      const lateClipBias = timingOffsetSec < -0.05 ? Math.min(2.4, Math.abs(timingOffsetSec) * 16) : 0;
+      dElevDeg = -lowDrive * 2.2 + (quality === 'late' ? -1.2 : 0) - lateClipBias + rE * (3.4 * stress + lowDrive * 2.0);
+      dYawDeg = rY * (4.8 * stress);
+      speedMul = 1 - stress * 0.08 + rS * (0.09 * stress);
+      errorReason =
+        incomingPressure > 0.5
+          ? '強行反抽快球 · 拍面受壓'
+          : lowDrive > 0.3
+            ? '低位平抽 · 易掛網'
+            : '平抽節奏偏急';
+    } else {
+      // clear / lift
+      const bhPenalty = realism?.isBackhandOverhead ? (quality === 'perfect' ? 0.06 : 0.12) : 0;
+      if (quality === 'stretch' || quality === 'late' || realism?.isDiving) {
+        speedMul = 1 - stress * 0.16 - bhPenalty + rS * 0.05;
+        dElevDeg = rE * (3.2 * stress);
+        dYawDeg = rY * (4.2 * stress);
+        errorReason = realism?.isDiving
+          ? '魚躍救球 · 回球偏短'
+          : realism?.isBackhandOverhead
+            ? '反手被動高遠 · 深度不足'
+            : '被動回球 · 球質偏短';
+      } else if (quality === 'early') {
+        // Rushed early swing with forward momentum flattens the clear arc and adds speed -> real long OUT risk!
+        const earlyFlatBias = timingOffsetSec > 0.06 ? Math.min(2.2, timingOffsetSec * 12) : 0;
+        speedMul = 1.09 + momentumPressure * 0.11 - bhPenalty + rS * 0.08;
+        dElevDeg = -3.8 * (0.4 + momentumPressure * 0.6) - earlyFlatBias + rE * (1.8 * stress);
+        dYawDeg = rY * (3.2 * stress);
+        errorReason = '擊球偏早 · 出拍過長風險';
+      } else if (bhPenalty > 0) {
+        speedMul = 1 - bhPenalty;
+        dYawDeg = rY * 1.6;
+        errorReason = '反手高遠 · 發力受限';
+      } else if (stress > 0.18) {
+        speedMul = 1 - stress * 0.07 + rS * 0.04;
+        dElevDeg = rE * (2.0 * stress);
+        dYawDeg = rY * (2.8 * stress);
+        errorReason = incomingPressure > 0.5 ? '高速來球壓迫 · 控球偏散' : '跑動擊球 · 穩定度下降';
+      }
+    }
+
+    const yawRad = (dYawDeg * Math.PI) / 180;
+    const cosY = Math.cos(yawRad);
+    const sinY = Math.sin(yawRad);
+    const newDirX = dirX * cosY - dirZ * sinY;
+    const newDirZ = dirX * sinY + dirZ * cosY;
+    dirX = newDirX;
+    dirZ = newDirZ;
+
+    bestElev = MathUtils.clamp(bestElev + (dElevDeg * Math.PI) / 180, (-28 * Math.PI) / 180, (78 * Math.PI) / 180);
+    bestSpeed = MathUtils.clamp(bestSpeed * speedMul, 4.0, 115.0);
     bestRes = simulateRollout(startPos, dirX, dirZ, bestSpeed, bestElev);
   }
 
@@ -280,5 +430,6 @@ export function solveShotVelocity(
     apexY: bestRes.apexY,
     netClearance,
     predictedLanding: new Vector3(bestRes.landX, SHUTTLE.FLOOR_RADIUS, bestRes.landZ),
+    errorReason,
   };
 }

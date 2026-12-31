@@ -41,7 +41,7 @@ export const PLAYER = {
   DECEL: 18.0,
   SPLIT_STEP_DURATION: 0.22,
   SPLIT_STEP_BOOST_WINDOW: 0.45,
-  REACH_RADIUS: 1.38,
+  REACH_RADIUS: 1.18,
   OVERHEAD_REACH_Y: 2.95,
   BOUNDS_X: 3.45,
   BOUNDS_Z_MIN: 0.42,
@@ -80,7 +80,7 @@ export const SHOT_PROFILES: Record<ShotType, ShotProfile> = {
     label: '殺球',
     minApexY: 1.5,
     maxApexY: 3.4,
-    netMargin: 0.14,
+    netMargin: 0.10,
     minSpeedMs: 74,
     maxSpeedMs: 102,
     preferredElevDegMin: -18,
@@ -90,7 +90,7 @@ export const SHOT_PROFILES: Record<ShotType, ShotProfile> = {
     label: '切球',
     minApexY: 2.4,
     maxApexY: 4.0,
-    netMargin: 0.14,
+    netMargin: 0.11,
     minSpeedMs: 20,
     maxSpeedMs: 44,
     preferredElevDegMin: 4,
@@ -100,7 +100,7 @@ export const SHOT_PROFILES: Record<ShotType, ShotProfile> = {
     label: '網前小球',
     minApexY: 1.62,
     maxApexY: 1.98,
-    netMargin: 0.08,
+    netMargin: 0.06,
     minSpeedMs: 5.5,
     maxSpeedMs: 18,
     preferredElevDegMin: 18,
@@ -110,7 +110,7 @@ export const SHOT_PROFILES: Record<ShotType, ShotProfile> = {
     label: '平抽球',
     minApexY: 1.65,
     maxApexY: 2.25,
-    netMargin: 0.18,
+    netMargin: 0.13,
     minSpeedMs: 36,
     maxSpeedMs: 58,
     preferredElevDegMin: -4,
@@ -129,9 +129,9 @@ export const SHOT_PROFILES: Record<ShotType, ShotProfile> = {
 };
 
 export const TIMING_LABELS: Record<TimingQuality, string> = {
-  perfect: '甜區完美',
-  early: '偏早',
-  late: '偏晚',
+  perfect: '甜蜜點完美',
+  early: '偏早搶點',
+  late: '偏晚被動',
   stretch: '勉強救球',
 };
 

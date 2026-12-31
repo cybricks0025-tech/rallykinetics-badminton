@@ -34,12 +34,21 @@ import {
 } from 'three';
 import { COURT, getNetHeightAtX } from '../config/constants.ts';
 
+export type SweetSpotVisualState = 'off' | 'approaching' | 'sweet_spot' | 'super_smash' | 'late';
+
 export interface CourtVisualRefs {
   group: Group;
   landingMarker: Group;
   landingRing: Mesh;
   aimReticle: Group;
-  updateLandingMarker: (pos: Vector3 | null, urgency: number, isIn: boolean, inSweetSpot?: boolean) => void;
+  updateLandingMarker: (
+    pos: Vector3 | null,
+    urgency: number,
+    isIn: boolean,
+    inSweetSpot?: boolean,
+    sweetSpotState?: SweetSpotVisualState,
+    ringProgress?: number
+  ) => void;
   updateAimReticle: (pos: Vector3 | null, active: boolean) => void;
   updateArena: (dt: number) => void;
   triggerNetRipple: (hitX: number, hitY: number, dirZ: number, strength?: number) => void;
@@ -1031,7 +1040,7 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   let flashTimer = 1.4;
   let flashActive = 0;
 
-  // === 8. Gameplay Helpers: Predicted Landing Ring & Aim Reticle ===
+  // === 8. Gameplay Helpers: Predicted Landing / Sweet-Spot Timing Ring & Aim Reticle ===
   const landingMarker = new Group();
   const outerRingMat = new MeshBasicMaterial({
     color: '#38bdf8',
@@ -1039,22 +1048,33 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
     transparent: true,
     opacity: 0.85,
   });
-  const landingRing = new Mesh(new RingGeometry(0.22, 0.32, 32), outerRingMat);
+  const landingRing = new Mesh(new RingGeometry(0.24, 0.30, 36), outerRingMat);
   landingRing.rotation.x = -Math.PI / 2;
   landingRing.position.y = 0.015;
   landingMarker.add(landingRing);
 
-  const innerDot = new Mesh(
-    new RingGeometry(0.02, 0.09, 20),
-    new MeshBasicMaterial({
-      color: '#fef08a',
-      side: DoubleSide,
-      transparent: true,
-      opacity: 0.88,
-    })
-  );
+  // Inner fixed target ring that the outer timing ring contracts cleanly onto
+  const sweetTargetMat = new MeshBasicMaterial({
+    color: '#e2e8f0',
+    side: DoubleSide,
+    transparent: true,
+    opacity: 0.42,
+  });
+  const sweetTargetRing = new Mesh(new RingGeometry(0.21, 0.255, 36), sweetTargetMat);
+  sweetTargetRing.rotation.x = -Math.PI / 2;
+  sweetTargetRing.position.y = 0.017;
+  sweetTargetRing.visible = false;
+  landingMarker.add(sweetTargetRing);
+
+  const innerDotMat = new MeshBasicMaterial({
+    color: '#fef08a',
+    side: DoubleSide,
+    transparent: true,
+    opacity: 0.88,
+  });
+  const innerDot = new Mesh(new RingGeometry(0.02, 0.09, 20), innerDotMat);
   innerDot.rotation.x = -Math.PI / 2;
-  innerDot.position.y = 0.018;
+  innerDot.position.y = 0.019;
   landingMarker.add(innerDot);
   landingMarker.visible = false;
   scene.add(landingMarker);
@@ -1081,17 +1101,61 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
     landingMarker,
     landingRing,
     aimReticle,
-    updateLandingMarker(pos: Vector3 | null, urgency: number, isIn: boolean, inSweetSpot = false) {
+    updateLandingMarker(
+      pos: Vector3 | null,
+      urgency: number,
+      isIn: boolean,
+      inSweetSpot = false,
+      sweetSpotState: SweetSpotVisualState = 'off',
+      ringProgress = 0
+    ) {
       if (!helpersEnabled || !pos) {
         landingMarker.visible = false;
         return;
       }
       landingMarker.visible = true;
       landingMarker.position.set(pos.x, 0, pos.z);
-      const scale = 1.35 - Math.min(1, Math.max(0, urgency)) * 0.72;
+
+      if (sweetSpotState === 'off') {
+        sweetTargetRing.visible = false;
+        const scale = 1.35 - Math.min(1, Math.max(0, urgency)) * 0.72;
+        landingRing.scale.set(scale, scale, 1);
+        outerRingMat.color.set(inSweetSpot ? '#4ade80' : isIn ? '#38bdf8' : '#f87171');
+        outerRingMat.opacity = inSweetSpot ? 0.96 : 0.85;
+        innerDotMat.color.set('#fef08a');
+        return;
+      }
+
+      sweetTargetRing.visible = true;
+      const p = Math.min(1.25, Math.max(0, ringProgress));
+      const scale = p <= 1 ? 2.15 - p * 1.15 : Math.max(0.80, 1.0 - (p - 1.0) * 0.8);
       landingRing.scale.set(scale, scale, 1);
-      outerRingMat.color.set(inSweetSpot ? '#4ade80' : isIn ? '#38bdf8' : '#f87171');
-      outerRingMat.opacity = inSweetSpot ? 0.96 : 0.85;
+
+      if (sweetSpotState === 'super_smash') {
+        outerRingMat.color.set('#fbbf24');
+        outerRingMat.opacity = 0.98;
+        sweetTargetMat.color.set('#fbbf24');
+        sweetTargetMat.opacity = 0.96;
+        innerDotMat.color.set('#fef08a');
+      } else if (sweetSpotState === 'sweet_spot') {
+        outerRingMat.color.set('#34d399');
+        outerRingMat.opacity = 0.95;
+        sweetTargetMat.color.set('#34d399');
+        sweetTargetMat.opacity = 0.92;
+        innerDotMat.color.set('#d1fae5');
+      } else if (sweetSpotState === 'late') {
+        outerRingMat.color.set('#f87171');
+        outerRingMat.opacity = 0.78;
+        sweetTargetMat.color.set('#f87171');
+        sweetTargetMat.opacity = 0.52;
+        innerDotMat.color.set('#fecaca');
+      } else {
+        outerRingMat.color.set(isIn ? '#38bdf8' : '#f87171');
+        outerRingMat.opacity = 0.82;
+        sweetTargetMat.color.set('#e2e8f0');
+        sweetTargetMat.opacity = 0.42;
+        innerDotMat.color.set('#fef08a');
+      }
     },
     updateAimReticle(pos: Vector3 | null, active: boolean) {
       if (!helpersEnabled || !pos || !active) {

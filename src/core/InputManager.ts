@@ -8,12 +8,14 @@ export interface InputFrame {
   aimTarget: Vector3;
   aimActive: boolean;
   shotAction: ShotIntent | null;
+  shotBufferExpired: ShotIntent | null;
   lungeDashPressed: boolean;
   cycleCameraPressed: boolean;
   toggleSlowMoPressed: boolean;
   togglePausePressed: boolean;
   toggleGripPreviewPressed: boolean;
   toggleHelpersPressed: boolean;
+  toggleSweetSpotPressed: boolean;
   resetFeedPressed: boolean;
   toggleReplayPressed: boolean;
   toggleMutePressed: boolean;
@@ -56,6 +58,7 @@ export class InputManager {
   private togglePauseQueued = false;
   private toggleGripQueued = false;
   private toggleHelpersQueued = false;
+  private toggleSweetSpotQueued = false;
   private resetFeedQueued = false;
   private toggleReplayQueued = false;
   private toggleMuteQueued = false;
@@ -207,6 +210,8 @@ export class InputManager {
         this.toggleGripQueued = true;
       } else if (code === 'KeyH') {
         this.toggleHelpersQueued = true;
+      } else if (code === 'KeyB') {
+        this.toggleSweetSpotQueued = true;
       } else if (code === 'KeyR') {
         this.resetFeedQueued = true;
       } else if (code === 'KeyC') {
@@ -315,10 +320,12 @@ export class InputManager {
 
     // Decay shot buffer
     let shotAction: ShotIntent | null = null;
+    let shotBufferExpired: ShotIntent | null = null;
     if (this.bufferedShot) {
       shotAction = this.bufferedShot;
       this.shotBufferTimer -= realDt;
       if (this.shotBufferTimer <= 0) {
+        shotBufferExpired = this.bufferedShot;
         this.bufferedShot = null;
       }
     }
@@ -329,12 +336,14 @@ export class InputManager {
       aimTarget: this.aimTarget.clone(),
       aimActive: true,
       shotAction,
+      shotBufferExpired,
       lungeDashPressed: this.lungeDashQueued,
       cycleCameraPressed: this.cycleCameraQueued,
       toggleSlowMoPressed: this.toggleSlowMoQueued,
       togglePausePressed: this.togglePauseQueued,
       toggleGripPreviewPressed: this.toggleGripQueued,
       toggleHelpersPressed: this.toggleHelpersQueued,
+      toggleSweetSpotPressed: this.toggleSweetSpotQueued,
       resetFeedPressed: this.resetFeedQueued,
       toggleReplayPressed: this.toggleReplayQueued,
       toggleMutePressed: this.toggleMuteQueued,
@@ -351,6 +360,7 @@ export class InputManager {
     this.togglePauseQueued = false;
     this.toggleGripQueued = false;
     this.toggleHelpersQueued = false;
+    this.toggleSweetSpotQueued = false;
     this.resetFeedQueued = false;
     this.toggleReplayQueued = false;
     this.toggleMuteQueued = false;

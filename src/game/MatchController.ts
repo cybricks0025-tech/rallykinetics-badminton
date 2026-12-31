@@ -1,5 +1,5 @@
 import { MathUtils, Scene, Vector3 } from 'three';
-import { type DrillMode, type ShotType } from '../config/constants.ts';
+import { type DrillMode, type ShotType, type TimingQuality } from '../config/constants.ts';
 import { DynamicPostureLayer } from '../character/DynamicPosture.ts';
 import { FootworkController } from '../character/FootworkSystem.ts';
 import { GripController, type GripType } from '../character/GripSystem.ts';
@@ -24,7 +24,7 @@ import {
   sampleStrokePose,
 } from '../character/StrokeKinematics.ts';
 import { ShuttlePhysics } from '../physics/ShuttlePhysics.ts';
-import { solveShotVelocity } from '../physics/TrajectorySolver.ts';
+import { type ShotRealismContext, solveShotVelocity } from '../physics/TrajectorySolver.ts';
 import {
   BwfMatchRules,
   type BwfScoreSnapshot,
@@ -69,6 +69,8 @@ export class MatchController {
   private readonly opponentPlannedImpact = new Vector3();
   private opponentTargetShot: ShotType = 'clear';
   private opponentLegIkBlend = 1.0;
+  private opponentIncomingSpeedKmh = 0;
+  private opponentIsBackhandOverhead = false;
 
   private readonly onToast: (title: string, sub: string, kind?: 'info' | 'in' | 'out' | 'tape') => void;
   private readonly onPlayHit: (shotType: ShotType, speedKmh?: number) => void;
@@ -618,7 +620,9 @@ export class MatchController {
       const predShort = shuttle.predictTrajectory(0.6);
       const predPt = predShort.points[Math.min(predShort.points.length - 1, 13)] ?? shuttle.position;
       const dist = Math.hypot(predPt.x - this.opponentPos.x, predPt.z - this.opponentPos.z);
-      const aiMaxReach = shuttle.getSpeedKmh() > 260 ? 1.32 : 1.42;
+      const incomingKmh = shuttle.getSpeedKmh();
+      // High-speed smashes compress AI reactive reach so clean winners can genuinely beat the AI
+      const aiMaxReach = incomingKmh > 250 ? 1.04 : incomingKmh > 175 ? 1.18 : 1.30;
 
       if (
         !this.opponentStroke &&
@@ -627,14 +631,45 @@ export class MatchController {
         dist < aiMaxReach
       ) {
         const isBH = predPt.x > this.opponentPos.x + 0.25; // opponent faces +Z!
-        const nearNet = this.opponentPos.z > -2.1;
+        const nearNet = this.opponentPos.z > -2.15;
         let strokeId: keyof typeof STROKE_LIBRARY = 'fh_clear';
-        if (predPt.y > 2.05) {
-          strokeId = isBH ? 'bh_clear' : Math.random() > 0.55 ? 'fh_drop' : 'fh_clear';
-          this.opponentTargetShot = strokeId === 'fh_drop' ? 'drop' : 'clear';
+        if (predPt.y > 2.02 && !isBH) {
+          // Punish short/high mid-court returns with aggressive smashes!
+          const roll = Math.random();
+          if (this.opponentPos.z > -4.85) {
+            if (roll < 0.65) {
+              strokeId = 'fh_smash';
+              this.opponentTargetShot = 'smash';
+            } else if (roll < 0.85) {
+              strokeId = 'fh_drop';
+              this.opponentTargetShot = 'drop';
+            } else {
+              strokeId = 'fh_clear';
+              this.opponentTargetShot = 'clear';
+            }
+          } else {
+            if (roll < 0.50) {
+              strokeId = 'fh_clear';
+              this.opponentTargetShot = 'clear';
+            } else if (roll < 0.82) {
+              strokeId = 'fh_drop';
+              this.opponentTargetShot = 'drop';
+            } else {
+              strokeId = 'fh_smash';
+              this.opponentTargetShot = 'smash';
+            }
+          }
+        } else if (predPt.y > 2.02 && isBH) {
+          strokeId = Math.random() < 0.35 ? 'bh_drop' : 'bh_clear';
+          this.opponentTargetShot = strokeId === 'bh_drop' ? 'drop' : 'clear';
         } else if (nearNet) {
-          strokeId = isBH ? 'bh_lift' : 'fh_lift';
-          this.opponentTargetShot = 'lift';
+          if (predPt.y > 1.35 && Math.random() < 0.35) {
+            strokeId = isBH ? 'bh_net' : 'fh_net';
+            this.opponentTargetShot = 'net';
+          } else {
+            strokeId = isBH ? 'bh_lift' : 'fh_lift';
+            this.opponentTargetShot = 'lift';
+          }
         } else {
           strokeId = isBH ? 'bh_drive' : 'fh_drive';
           this.opponentTargetShot = 'drive';
@@ -649,6 +684,8 @@ export class MatchController {
         this.opponentStrokeStartU = spec.prepU;
         this.opponentStrokeDuration = MathUtils.clamp(0.22 / Math.max(0.1, spec.impactU - spec.prepU), spec.duration * 0.65, spec.duration * 1.25);
         this.opponentPlannedImpact.copy(predPt);
+        this.opponentIncomingSpeedKmh = incomingKmh;
+        this.opponentIsBackhandOverhead = isBH && predPt.y > 2.02;
         this.opponentImpactPending = true;
         this.opponentInertializer.triggerTransition(0.10);
         this.opponentGrip.setTargetGrip(spec.grip);
@@ -824,21 +861,62 @@ export class MatchController {
 
     if (shouldFireImpact && this.opponentImpactPending) {
       this.opponentImpactPending = false;
-      const stretchDist = Math.hypot(shuttle.position.x - this.opponentPos.x, shuttle.position.z - this.opponentPos.z);
-      const variance = stretchDist > 1.05 ? (Math.random() - 0.5) * 0.36 : 0;
-      const aimX = (Math.random() - 0.5) * 3.6 + variance;
-      const aimZ =
-        this.opponentTargetShot === 'drop'
-          ? 1.15 + Math.random() * 0.85
-          : this.opponentTargetShot === 'drive'
-            ? 4.0 + Math.random() * 1.1
-            : 4.9 + Math.random() * 0.9;
       const oppHead = this.opponentRig.getRacketHeadWorldPosition();
+      if (!shuttle.active || shuttle.position.distanceTo(oppHead) > 1.15) {
+        // Authentic AI whiff/miss when overwhelmed by speed or angle
+        return;
+      }
+
+      const stretchDist = Math.hypot(shuttle.position.x - this.opponentPos.x, shuttle.position.z - this.opponentPos.z);
       const start = shuttle.position.clone().lerp(oppHead, 0.50);
       start.z = Math.min(-0.25, start.z);
       start.y = MathUtils.clamp(start.y, 0.45, 2.75);
+
+      const incomingKmh = Math.max(this.opponentIncomingSpeedKmh, shuttle.getSpeedKmh());
+      let aiQuality: TimingQuality = 'perfect';
+      if (stretchDist > 0.96 || start.y < 0.58 || (incomingKmh > 215 && stretchDist > 0.68)) {
+        aiQuality = 'stretch';
+      } else if (stretchDist > 0.78 || incomingKmh > 235) {
+        aiQuality = 'late';
+      }
+
+      // Smart directional placement: ~65% away from player, ~35% body/random
+      const px = playerPos ? playerPos.x : 0;
+      const aimAway = Math.random() < 0.65;
+      let aimX: number;
+      if (aimAway) {
+        const targetSide = px >= 0 ? -1 : 1;
+        aimX = targetSide * (0.95 + Math.random() * 1.35);
+      } else {
+        aimX = (Math.random() - 0.5) * 3.8;
+      }
+
+      const aimZ =
+        this.opponentTargetShot === 'net'
+          ? 0.72 + Math.random() * 0.45
+          : this.opponentTargetShot === 'drop'
+            ? 1.15 + Math.random() * 0.85
+            : this.opponentTargetShot === 'smash'
+              ? 2.85 + Math.random() * 2.15
+              : this.opponentTargetShot === 'drive'
+                ? 4.0 + Math.random() * 1.25
+                : 5.05 + Math.random() * 1.05;
+
       const aimVec = new Vector3(aimX, 0, aimZ);
-      const solved = solveShotVelocity(start, aimVec, this.opponentTargetShot, 'perfect');
+      const oppRealism: ShotRealismContext = {
+        incomingSpeedKmh: incomingKmh,
+        playerSpeedMs: Math.hypot(oppLocalVx, oppLocalVz),
+        isBackhandOverhead: this.opponentIsBackhandOverhead,
+        reachDistXZ: stretchDist,
+      };
+      const solved = solveShotVelocity(
+        start,
+        aimVec,
+        this.opponentTargetShot,
+        aiQuality,
+        false,
+        oppRealism
+      );
       shuttle.launch(start, solved.velocity, 'opponent', this.opponentTargetShot);
       this.opponentRecoilVel = -MathUtils.clamp(solved.speedKmh / 160, 0.45, 2.2) * 3.8;
       this.isServeShot = false;

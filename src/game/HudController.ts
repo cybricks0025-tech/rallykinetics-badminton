@@ -18,6 +18,7 @@ export interface HudCallbacks {
   onTogglePause: () => void;
   onCycleGripPreview: () => void;
   onToggleHelpers: () => void;
+  onToggleSweetSpot?: () => void;
   onResetFeed: () => void;
   onToggleReplay: () => void;
   onToggleAudio: () => void;
@@ -69,6 +70,7 @@ export class HudController {
   private readonly btnPause = document.getElementById('btn-pause')!;
   private readonly btnGrip = document.getElementById('btn-grip')!;
   private readonly btnHelpers = document.getElementById('btn-helpers')!;
+  private readonly btnSweetSpot = document.getElementById('btn-sweetspot')!;
   private readonly btnFeed = document.getElementById('btn-feed')!;
   private readonly btnReplay = document.getElementById('btn-replay')!;
   private readonly btnAudio = document.getElementById('btn-audio')!;
@@ -174,6 +176,7 @@ export class HudController {
     this.btnPause.addEventListener('click', callbacks.onTogglePause);
     this.btnGrip.addEventListener('click', callbacks.onCycleGripPreview);
     this.btnHelpers.addEventListener('click', callbacks.onToggleHelpers);
+    this.btnSweetSpot.addEventListener('click', () => callbacks.onToggleSweetSpot?.());
     this.btnFeed.addEventListener('click', callbacks.onResetFeed);
     this.btnReplay.addEventListener('click', callbacks.onToggleReplay);
     this.btnAudio.addEventListener('click', callbacks.onToggleAudio);
@@ -340,7 +343,11 @@ export class HudController {
     this.btnPoseLabPlay.classList.toggle('highlight', playing);
   }
 
-  public showToast(title: string, sub: string, kind: 'info' | 'in' | 'out' | 'tape' = 'info'): void {
+  public showToast(
+    title: string,
+    sub: string,
+    kind: 'info' | 'in' | 'out' | 'tape' | 'super-smash' = 'info'
+  ): void {
     this.toastTitleEl.textContent = title;
     this.toastSubEl.textContent = sub;
     this.toastEl.className = `toast ${kind}`;
@@ -466,6 +473,11 @@ export class HudController {
 
   public setHelpersEnabled(enabled: boolean): void {
     this.btnHelpers.classList.toggle('active', enabled);
+  }
+
+  public setSweetSpotEnabled(enabled: boolean): void {
+    this.btnSweetSpot.classList.toggle('active', enabled);
+    this.btnSweetSpot.textContent = enabled ? '甜蜜點：開 (B)' : '甜蜜點：關 (B)';
   }
 
   public setReplayActive(active: boolean): void {

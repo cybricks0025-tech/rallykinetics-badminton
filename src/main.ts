@@ -1,6 +1,6 @@
 import './style.css';
 import { ACESFilmicToneMapping, type AnimationClip, type Object3D, PCFSoftShadowMap, Scene, WebGLRenderer } from 'three';
-import { COURT, type CameraMode, type DrillMode, SLOW_MO_LEVELS } from './config/constants.ts';
+import { type CameraMode, type DrillMode, SLOW_MO_LEVELS } from './config/constants.ts';
 import { AudioManager } from './core/AudioManager.ts';
 import { CameraRig } from './core/CameraRig.ts';
 import { InputManager } from './core/InputManager.ts';
@@ -90,9 +90,19 @@ const shuttle = new ShuttlePhysics({
 const player = new PlayerController(
   scene,
   (result) => {
-    audio.playHit(result.shotType, result.quality, 1.0, result.speedKmh);
-    shuttleVisual.triggerImpactBurst(result.contactPos, result.shotType, result.quality, result.launchVel);
-    if (result.shotType === 'smash') {
+    audio.playHit(result.shotType, result.quality, 1.0, result.speedKmh, result.isSuperSmash);
+    shuttleVisual.triggerImpactBurst(
+      result.contactPos,
+      result.shotType,
+      result.quality,
+      result.launchVel,
+      result.isSuperSmash
+    );
+    if (result.isSuperSmash) {
+      hitStopTimer = 0.044;
+      cameraRig.triggerImpactKick(1.18);
+      input.triggerRumble(1.0, 0.65, 130);
+    } else if (result.shotType === 'smash') {
       hitStopTimer = result.quality === 'perfect' ? 0.032 : 0.016;
       cameraRig.triggerImpactKick(result.isJump ? 1.0 : 0.78);
       input.triggerRumble(0.85, 0.45, 95);
@@ -107,14 +117,23 @@ const player = new PlayerController(
     if (!result.qualityLabel.startsWith('發球')) {
       match.notifyPlayerShot(result.speedKmh);
     }
-    hud.showToast(
-      `${result.strokeLabel} · ${Math.round(result.speedKmh)} km/h`,
-      `${result.gripInfo.shortLabel} · ${result.qualityLabel}`,
-      result.quality === 'perfect' ? 'in' : 'info'
-    );
+    if (result.isSuperSmash) {
+      hud.showToast(
+        `超級殺球 · ${Math.round(result.speedKmh)} km/h`,
+        `${result.gripInfo.shortLabel} · 甜蜜點完美重扣`,
+        'super-smash'
+      );
+    } else {
+      hud.showToast(
+        `${result.strokeLabel} · ${Math.round(result.speedKmh)} km/h`,
+        `${result.gripInfo.shortLabel} · ${result.qualityLabel}`,
+        result.quality === 'perfect' ? 'in' : 'tape'
+      );
+    }
   },
   () => audio.playShoeSqueak(),
-  (shotType) => audio.playSwingWhoosh(shotType)
+  (shotType) => audio.playSwingWhoosh(shotType),
+  (reason) => hud.showToast('揮空 MISS', reason, 'out')
 );
 
 const applyMode = (mode: DrillMode) => {
@@ -172,6 +191,29 @@ const cycleGripPreview = () => {
   if (override && cameraRig.mode !== 'biomechanics') {
     hud.showToast(`握拍鎖定：${GRIP_LIBRARY[override].shortLabel}`, '按 V 切換至「握拍/動作特寫」視角可近距離旋轉檢視八角柄', 'info');
   }
+};
+
+const SWEET_SPOT_PREF_KEY = 'rallykinetics.sweetSpot';
+const setSweetSpot = (enabled: boolean, persist = true) => {
+  player.setSweetSpotEnabled(enabled);
+  hud.setSweetSpotEnabled(enabled);
+  if (persist) {
+    try {
+      localStorage.setItem(SWEET_SPOT_PREF_KEY, enabled ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }
+};
+
+const toggleSweetSpot = () => {
+  const next = !player.isSweetSpotEnabled();
+  setSweetSpot(next, true);
+  hud.showToast(
+    next ? '甜蜜點系統：開啟' : '甜蜜點系統：關閉',
+    next ? '同心圓重疊瞬間出拍可觸發超級殺球（過早/過晚易失誤）' : '已關閉時機圈與超級殺球加成',
+    'info'
+  );
 };
 
 const toggleHelpers = () => {
@@ -345,6 +387,7 @@ const openPoseLab = () => {
   poseLabOpen = true;
   isPaused = true;
   hud.setPoseLabOpen(true);
+  shuttleVisual.setVisible(false);
   syncTouchSuppression();
   applyPoseLabCam('side');
   applyPoseLab();
@@ -359,6 +402,7 @@ const closePoseLab = () => {
   hud.setPoseLabPlaying(false);
   hud.setPoseLabOpen(false);
   hud.setPaused(false, cameraRig.mode);
+  shuttleVisual.setVisible(true);
   syncTouchSuppression();
 };
 
@@ -499,6 +543,7 @@ hud = new HudController({
   onTogglePause: togglePause,
   onCycleGripPreview: cycleGripPreview,
   onToggleHelpers: toggleHelpers,
+  onToggleSweetSpot: toggleSweetSpot,
   onResetFeed: resetFeed,
   onToggleReplay: toggleReplay,
   onToggleAudio: toggleAudio,
@@ -644,6 +689,16 @@ try {
 }
 setTouchMode(initialTouch, false);
 
+// Initialize Sweet-Spot Timing System preference (default ON)
+let initialSweetSpot = true;
+try {
+  const savedSS = localStorage.getItem(SWEET_SPOT_PREF_KEY);
+  if (savedSS === '0') initialSweetSpot = false;
+} catch {
+  // Ignore storage errors
+}
+setSweetSpot(initialSweetSpot, false);
+
 // Auto-load bundled Ready Player Me skinned athletes + 2D locomotion mocap blend space
 void loadBundledAthlete('male', 'player');
 void loadBundledAthlete('female', 'opponent');
@@ -742,6 +797,7 @@ function animate(now: number): void {
   if (frame.togglePausePressed) togglePause();
   if (frame.toggleGripPreviewPressed) cycleGripPreview();
   if (frame.toggleHelpersPressed) toggleHelpers();
+  if (frame.toggleSweetSpotPressed) toggleSweetSpot();
   if (frame.resetFeedPressed) resetFeed();
   if (frame.drillSelect) applyMode(frame.drillSelect);
 
@@ -767,6 +823,19 @@ function animate(now: number): void {
           input.consumeShotBuffer();
         }
       }
+    }
+
+    // Anti-mash early-whiff: clicking way too early on a live incoming rally ball swings air & locks out briefly
+    if (
+      frame.shotBufferExpired &&
+      player.isSweetSpotEnabled() &&
+      !match.isWaitingForPlayerServe() &&
+      shuttle.active &&
+      shuttle.lastHitter !== 'player' &&
+      shuttle.position.z > 0.35 &&
+      !player.getReplayState().isStroking
+    ) {
+      player.triggerEarlyWhiffSwing(frame.shotBufferExpired);
     }
 
     shuttle.update(effectiveSimDt);
@@ -823,15 +892,21 @@ function animate(now: number): void {
   );
 
   if (shuttle.active && shuttle.lastHitter !== 'player') {
-    const pred = shuttle.predictTrajectory(2.4);
-    const isIn =
-      Math.abs(pred.landingPos.x) <= COURT.HALF_SINGLES_WIDTH &&
-      Math.abs(pred.landingPos.z) <= COURT.HALF_LENGTH;
-    const urgency = 1 - Math.min(1, pred.timeToLand / 1.4);
-    const inSweetSpot =
-      pred.timeToLand <= 0.42 &&
-      Math.hypot(pred.landingPos.x - player.position.x, pred.landingPos.z - player.position.z) <= 1.95;
-    courtRefs.updateLandingMarker(pred.landingPos, urgency, isIn, inSweetSpot);
+    const ss = player.evaluateIncomingSweetSpot(shuttle);
+    if (ss) {
+      const urgency = 1 - Math.min(1, Math.max(0, ss.timingDeltaSec) / 1.15);
+      const inSweetSpot = ss.state === 'sweet_spot' || ss.state === 'super_smash';
+      courtRefs.updateLandingMarker(
+        ss.landingPos,
+        urgency,
+        ss.isInBounds,
+        inSweetSpot,
+        player.isSweetSpotEnabled() ? ss.state : 'off',
+        ss.ringProgress
+      );
+    } else {
+      courtRefs.updateLandingMarker(null, 0, true);
+    }
   } else {
     courtRefs.updateLandingMarker(null, 0, true);
   }
@@ -905,6 +980,9 @@ requestAnimationFrame(animate);
   },
   setTouchMode(enabled: boolean) {
     setTouchMode(Boolean(enabled), false);
+  },
+  setSweetSpotEnabled(enabled: boolean) {
+    setSweetSpot(Boolean(enabled), false);
   },
   setPreset(preset: 'male' | 'female' | 'builtin') {
     if (preset === 'builtin') {

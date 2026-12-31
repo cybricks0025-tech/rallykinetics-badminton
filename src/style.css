@@ -655,6 +655,20 @@ button.highlight {
   border-color: rgba(251, 191, 36, 0.8);
 }
 
+.toast.super-smash {
+  background: rgba(14, 16, 26, 0.90);
+  border-color: rgba(251, 191, 36, 0.92);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5), 0 0 18px rgba(251, 191, 36, 0.24);
+}
+
+.toast.super-smash .toast-title {
+  color: #fde68a;
+}
+
+.toast.super-smash .toast-sub {
+  color: #fef3c7;
+}
+
 .orbit-hint {
   position: absolute;
   bottom: 14px;

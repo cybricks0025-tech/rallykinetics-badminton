@@ -236,9 +236,10 @@ export class AudioManager {
     shotType: ShotType,
     quality: TimingQuality = 'perfect',
     distanceGain = 1.0,
-    speedKmh?: number
+    speedKmh?: number,
+    isSuperSmash = false
   ): void {
-    this.withRunningContext(`hit:${shotType}`, (ctx, out) => {
+    this.withRunningContext(isSuperSmash ? 'hit:superSmash' : `hit:${shotType}`, (ctx, out) => {
       if (!this.noiseBuffer) return;
       const now = ctx.currentTime;
       const jitter = 0.96 + Math.random() * 0.08;
@@ -256,7 +257,11 @@ export class AudioManager {
       };
       const qualityScale = quality === 'perfect' ? 1.0 : quality === 'early' ? 0.90 : 0.78;
       const masterLevel =
-        powerMap[shotType] * qualityScale * distanceGain * (1 + speedFactor * 0.32);
+        powerMap[shotType] *
+        qualityScale *
+        distanceGain *
+        (1 + speedFactor * 0.32) *
+        (isSuperSmash ? 1.24 : 1.0);
 
       const hitGain = ctx.createGain();
       hitGain.gain.setValueAtTime(masterLevel, now);
@@ -282,7 +287,9 @@ export class AudioManager {
         drop: { f1: 860, dur: 0.075, gain: 0.30 },
         net: { f1: 580, dur: 0.06, gain: 0.26 },
       };
-      const pSpec = pingSpecs[shotType];
+      const pSpec = isSuperSmash
+        ? { f1: 2060, f2: 3540, dur: 0.165, gain: 0.56 }
+        : pingSpecs[shotType];
       const pitchMul = jitter * (isMishit ? 0.84 : 1.0) * (1 + speedFactor * 0.22);
       const ringDur = isMishit ? pSpec.dur * 0.75 : pSpec.dur;
 
@@ -303,11 +310,25 @@ export class AudioManager {
         o2.type = 'triangle';
         o2.frequency.setValueAtTime(pSpec.f2 * pitchMul, now);
         o2.frequency.exponentialRampToValueAtTime(pSpec.f2 * pitchMul * 0.88, now + ringDur * 0.85);
-        g2.gain.setValueAtTime(pSpec.gain * 0.45, now);
+        g2.gain.setValueAtTime(pSpec.gain * (isSuperSmash ? 0.75 : 0.45), now);
         g2.gain.exponentialRampToValueAtTime(0.001, now + ringDur * 0.85);
         o2.connect(g2).connect(hitGain);
         o2.start(now);
         o2.stop(now + ringDur + 0.01);
+      }
+
+      // Super Smash extra crystalline stadium string overtone
+      if (isSuperSmash) {
+        const o3 = ctx.createOscillator();
+        const g3 = ctx.createGain();
+        o3.type = 'sine';
+        o3.frequency.setValueAtTime(3540 * jitter, now);
+        o3.frequency.exponentialRampToValueAtTime(2920 * jitter, now + 0.165);
+        g3.gain.setValueAtTime(0.42, now);
+        g3.gain.exponentialRampToValueAtTime(0.001, now + 0.165);
+        o3.connect(g3).connect(hitGain);
+        o3.start(now);
+        o3.stop(now + 0.18);
       }
 
       // 2. Cork Impact Punch (low-mid thump)
@@ -319,7 +340,9 @@ export class AudioManager {
         drop: { start: 150, end: 70, dur: 0.036, gain: 0.26 },
         net: { start: 145, end: 70, dur: 0.032, gain: 0.24 },
       };
-      const pu = punchSpecs[shotType];
+      const pu = isSuperSmash
+        ? { start: 340, end: 70, dur: 0.062, gain: 0.78 }
+        : punchSpecs[shotType];
       const po = ctx.createOscillator();
       const pg = ctx.createGain();
       po.type = 'sine';
@@ -339,15 +362,16 @@ export class AudioManager {
 
       if (shotType === 'smash') {
         filter.type = 'bandpass';
-        filter.frequency.setValueAtTime(3400 * jitter, now);
-        filter.Q.value = 1.2;
+        filter.frequency.setValueAtTime((isSuperSmash ? 4200 : 3400) * jitter, now);
+        filter.Q.value = isSuperSmash ? 1.0 : 1.2;
         const shaper = ctx.createWaveShaper();
         shaper.curve = this.softClipCurve;
-        nGain.gain.setValueAtTime(0.75, now);
-        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+        const crackDur = isSuperSmash ? 0.11 : 0.085;
+        nGain.gain.setValueAtTime(isSuperSmash ? 0.88 : 0.75, now);
+        nGain.gain.exponentialRampToValueAtTime(0.001, now + crackDur);
         noise.connect(filter).connect(shaper).connect(nGain).connect(hitGain);
         noise.start(now);
-        noise.stop(now + 0.095);
+        noise.stop(now + crackDur + 0.012);
       } else if (shotType === 'drop' || shotType === 'net') {
         filter.type = 'highpass';
         filter.frequency.setValueAtTime(3800 * jitter, now);

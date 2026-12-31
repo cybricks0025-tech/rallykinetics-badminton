@@ -7,6 +7,8 @@ import {
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
+  Points,
+  PointsMaterial,
   Scene,
   SphereGeometry,
   TorusGeometry,
@@ -15,6 +17,9 @@ import {
 import { type ShotType, type TimingQuality } from '../config/constants.ts';
 
 const TRAIL_POINTS = 48;
+const MOTE_COUNT = 8;
+const _velDir = new Vector3();
+const _zAxis = new Vector3(0, 0, 1);
 
 export class ShuttleVisual {
   public readonly group = new Group();
@@ -27,12 +32,19 @@ export class ShuttleVisual {
   private readonly _side = new Vector3();
   private readonly _upVec = new Vector3(0, 1, 0);
 
-  // Sweet-spot impact shockwave burst (kept hidden for clean realistic visuals)
+  // Tasteful broadcast-grade impact ring & micro air-motes (non-flashy)
   private readonly impactGroup = new Group();
   private readonly impactRing: Mesh;
-  private readonly impactCore: Mesh;
   private readonly impactRingMat: MeshBasicMaterial;
-  private readonly impactCoreMat: MeshBasicMaterial;
+  private readonly impactMotes: Points;
+  private readonly impactMoteMat: PointsMaterial;
+  private readonly motePositions: Float32Array;
+  private readonly moteVelocities: Float32Array;
+  private impactTimer = 0;
+  private impactDuration = 0.14;
+  private impactIsSuper = false;
+  private superTrailTimer = 0;
+  private hiddenByUi = false;
 
   constructor(scene: Scene, visualScale = 1.55) {
     // Detailed 16-feather shuttlecock oriented so -Y is cork nose (flight forward)
@@ -137,42 +149,147 @@ export class ShuttleVisual {
     this.trailMesh.frustumCulled = false;
     scene.add(this.trailMesh);
 
-    // Reusable 3D sweet-spot impact burst (shockwave ring + flash core)
+    // Subtle acoustic air-compression ring + 8 micro feather/air motes (Super Smash only)
     this.impactRingMat = new MeshBasicMaterial({
-      color: '#fbbf24',
+      color: '#fde68a',
       transparent: true,
       opacity: 0,
       side: DoubleSide,
       depthWrite: false,
     });
-    this.impactRing = new Mesh(new TorusGeometry(0.16, 0.016, 8, 28), this.impactRingMat);
+    this.impactRing = new Mesh(new TorusGeometry(0.12, 0.0055, 8, 32), this.impactRingMat);
     this.impactGroup.add(this.impactRing);
 
-    this.impactCoreMat = new MeshBasicMaterial({
-      color: '#ffffff',
+    this.motePositions = new Float32Array(MOTE_COUNT * 3);
+    this.moteVelocities = new Float32Array(MOTE_COUNT * 3);
+    const moteGeo = new BufferGeometry();
+    moteGeo.setAttribute('position', new BufferAttribute(this.motePositions, 3));
+    this.impactMoteMat = new PointsMaterial({
+      color: '#fef9c3',
+      size: 0.024,
       transparent: true,
       opacity: 0,
       depthWrite: false,
     });
-    this.impactCore = new Mesh(new SphereGeometry(0.08, 12, 10), this.impactCoreMat);
-    this.impactGroup.add(this.impactCore);
+    this.impactMotes = new Points(moteGeo, this.impactMoteMat);
+    this.impactMotes.frustumCulled = false;
+    this.impactGroup.add(this.impactMotes);
 
     this.impactGroup.visible = false;
     scene.add(this.impactGroup);
   }
 
-  public triggerImpactBurst(
-    _pos: Vector3,
-    _shotType: ShotType,
-    _quality: TimingQuality,
-    _launchVel?: Vector3
-  ): void {
-    // Realistic minimal VFX: shockwave ring & flash burst intentionally disabled
-    this.impactGroup.visible = false;
+  public setVisible(visible: boolean): void {
+    this.hiddenByUi = !visible;
+    this.group.visible = visible;
+    this.trailMesh.visible = visible;
+    this.shadowDisc.visible = visible;
+    if (!visible) {
+      this.impactGroup.visible = false;
+    }
   }
 
-  public updateEffects(_dt: number): void {
-    if (this.impactGroup.visible) {
+  public triggerImpactBurst(
+    pos: Vector3,
+    shotType: ShotType,
+    quality: TimingQuality,
+    launchVel?: Vector3,
+    isSuperSmash = false
+  ): void {
+    if (this.hiddenByUi) return;
+    if (!isSuperSmash && quality !== 'perfect') {
+      this.impactGroup.visible = false;
+      this.impactTimer = 0;
+      return;
+    }
+    if (!isSuperSmash && shotType === 'net') {
+      return;
+    }
+
+    this.impactGroup.position.copy(pos);
+    if (launchVel && launchVel.lengthSq() > 1e-4) {
+      _velDir.copy(launchVel).normalize();
+      this.impactRing.quaternion.setFromUnitVectors(_zAxis, _velDir);
+    } else {
+      _velDir.set(0, 0, -1);
+      this.impactRing.quaternion.identity();
+    }
+
+    this.impactIsSuper = isSuperSmash;
+    this.impactDuration = isSuperSmash ? 0.19 : 0.11;
+    this.impactTimer = this.impactDuration;
+    this.impactGroup.visible = true;
+
+    if (isSuperSmash) {
+      this.impactRingMat.color.set('#fde68a');
+      this.impactRingMat.opacity = 0.68;
+      this.impactRing.scale.setScalar(0.42);
+      this.superTrailTimer = 0.28;
+
+      // Seed 8 subtle air/feather motes expanding gently along the smash cone
+      const perpA = new Vector3().crossVectors(_velDir, this._upVec);
+      if (perpA.lengthSq() < 1e-4) perpA.set(1, 0, 0);
+      else perpA.normalize();
+      const perpB = new Vector3().crossVectors(_velDir, perpA).normalize();
+      for (let i = 0; i < MOTE_COUNT; i++) {
+        const ang = (i / MOTE_COUNT) * Math.PI * 2 + Math.random() * 0.3;
+        const radSpeed = 0.85 + Math.random() * 0.55;
+        const fwdSpeed = 0.55 + Math.random() * 0.45;
+        const idx = i * 3;
+        this.motePositions[idx] = 0;
+        this.motePositions[idx + 1] = 0;
+        this.motePositions[idx + 2] = 0;
+        this.moteVelocities[idx] =
+          _velDir.x * fwdSpeed + (perpA.x * Math.cos(ang) + perpB.x * Math.sin(ang)) * radSpeed;
+        this.moteVelocities[idx + 1] =
+          _velDir.y * fwdSpeed + (perpA.y * Math.cos(ang) + perpB.y * Math.sin(ang)) * radSpeed;
+        this.moteVelocities[idx + 2] =
+          _velDir.z * fwdSpeed + (perpA.z * Math.cos(ang) + perpB.z * Math.sin(ang)) * radSpeed;
+      }
+      this.impactMotes.visible = true;
+      this.impactMoteMat.opacity = 0.72;
+      (this.impactMotes.geometry.getAttribute('position') as BufferAttribute).needsUpdate = true;
+    } else {
+      this.impactRingMat.color.set('#f8fafc');
+      this.impactRingMat.opacity = 0.34;
+      this.impactRing.scale.setScalar(0.38);
+      this.impactMotes.visible = false;
+      this.impactMoteMat.opacity = 0;
+    }
+  }
+
+  public updateEffects(dt: number): void {
+    if (this.superTrailTimer > 0) {
+      this.superTrailTimer = Math.max(0, this.superTrailTimer - dt);
+    }
+    if (this.impactTimer <= 0) {
+      if (this.impactGroup.visible) this.impactGroup.visible = false;
+      return;
+    }
+    this.impactTimer = Math.max(0, this.impactTimer - dt);
+    const t = 1 - this.impactTimer / Math.max(1e-4, this.impactDuration);
+    const ease = 1 - Math.pow(1 - t, 2.4);
+
+    if (this.impactIsSuper) {
+      this.impactRing.scale.setScalar(0.42 + ease * 1.43);
+      this.impactRingMat.opacity = 0.68 * (1 - t);
+      for (let i = 0; i < MOTE_COUNT; i++) {
+        const idx = i * 3;
+        this.motePositions[idx] += this.moteVelocities[idx] * dt;
+        this.motePositions[idx + 1] += this.moteVelocities[idx + 1] * dt;
+        this.motePositions[idx + 2] += this.moteVelocities[idx + 2] * dt;
+        this.moteVelocities[idx] *= 0.92;
+        this.moteVelocities[idx + 1] *= 0.92;
+        this.moteVelocities[idx + 2] *= 0.92;
+      }
+      (this.impactMotes.geometry.getAttribute('position') as BufferAttribute).needsUpdate = true;
+      this.impactMoteMat.opacity = 0.72 * Math.max(0, 1 - t * 1.15);
+    } else {
+      this.impactRing.scale.setScalar(0.38 + ease * 0.77);
+      this.impactRingMat.opacity = 0.34 * (1 - t);
+    }
+
+    if (this.impactTimer <= 0) {
       this.impactGroup.visible = false;
     }
   }
@@ -236,8 +353,14 @@ export class ShuttleVisual {
       this.trailMesh.geometry.setDrawRange(0, 0);
     }
 
-    // Subtle neutral translucent white aerodynamic wisp (no flashy arcade colors)
-    this.trailMaterial.color.set('#f8fafc');
-    this.trailMaterial.opacity = speedKmh >= 180 ? 0.24 : 0.18;
+    // Subtle aerodynamic wisp; briefly warms to champagne-gold on a Super Smash
+    if (this.superTrailTimer > 0) {
+      const f = this.superTrailTimer / 0.28;
+      this.trailMaterial.color.set('#fef3c7');
+      this.trailMaterial.opacity = 0.20 + f * 0.18;
+    } else {
+      this.trailMaterial.color.set('#f8fafc');
+      this.trailMaterial.opacity = speedKmh >= 180 ? 0.24 : 0.18;
+    }
   }
 }
