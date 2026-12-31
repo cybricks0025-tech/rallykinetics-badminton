@@ -1,0 +1,855 @@
+import { MathUtils, Scene, Vector3 } from 'three';
+import { type DrillMode, type ShotType } from '../config/constants.ts';
+import { DynamicPostureLayer } from '../character/DynamicPosture.ts';
+import { FootworkController } from '../character/FootworkSystem.ts';
+import { GripController, type GripType } from '../character/GripSystem.ts';
+import { HumanoidRig, type SkeletonPose } from '../character/HumanoidRig.ts';
+import type { PlayerController, ShotIntent } from '../character/PlayerController.ts';
+import { PoseInertializer } from '../character/PoseInertializer.ts';
+import {
+  createContactShadow,
+  type ContactShadowHandle,
+  type ICharacterRig,
+} from '../character/RigAdapter.ts';
+import {
+  PREP_POSES,
+  READY_POSE,
+  SERVE_BACKSWING_POSE,
+  SERVE_READY_POSE,
+  STROKE_IMPACT_OFFSETS,
+  STROKE_LIBRARY,
+  type StrokeSpec,
+  blendPoses,
+  blendUpperBody,
+  sampleStrokePose,
+} from '../character/StrokeKinematics.ts';
+import { ShuttlePhysics } from '../physics/ShuttlePhysics.ts';
+import { solveShotVelocity } from '../physics/TrajectorySolver.ts';
+import {
+  BwfMatchRules,
+  type BwfScoreSnapshot,
+  type PointResult,
+  type ServeBounds,
+  type Side,
+} from './BwfRules.ts';
+
+export class MatchController {
+  public mode: DrillMode = 'clear';
+  public rallyCount = 0;
+  public readonly rules = new BwfMatchRules();
+
+  private feedTimer = 1.05;
+  private preSplitFired = false;
+  private driveSideToggle = 1;
+  private opponentActive = false;
+  private rallyPointResolved = false;
+  private isServeShot = false;
+  private phaseTimer = 0;
+
+  private opponentRig: ICharacterRig;
+  private readonly builtInOpponentRig: HumanoidRig;
+  private readonly opponentGrip = new GripController();
+  private readonly opponentFootwork = new FootworkController();
+  private readonly opponentPosture = new DynamicPostureLayer();
+  private readonly opponentInertializer = new PoseInertializer();
+  private readonly opponentShadow: ContactShadowHandle;
+  private readonly opponentPos = new Vector3(0, 0, -4.1);
+  private readonly opponentVel = new Vector3();
+  private opponentPose: SkeletonPose = READY_POSE;
+  private opponentPrepPose: SkeletonPose | null = null;
+  private opponentPrepBlend = 0;
+  private opponentServeBlend = 0;
+  private opponentRecoilAngle = 0;
+  private opponentRecoilVel = 0;
+  private opponentStroke: StrokeSpec | null = null;
+  private opponentStrokeU = 0;
+  private opponentStrokeStartU = 0.2;
+  private opponentStrokeDuration = 0.6;
+  private opponentImpactPending = false;
+  private readonly opponentPlannedImpact = new Vector3();
+  private opponentTargetShot: ShotType = 'clear';
+  private opponentLegIkBlend = 1.0;
+
+  private readonly onToast: (title: string, sub: string, kind?: 'info' | 'in' | 'out' | 'tape') => void;
+  private readonly onPlayHit: (shotType: ShotType, speedKmh?: number) => void;
+  private readonly onIncomingShot?: (targetPos: Vector3) => void;
+  private readonly onScoreUpdate?: (snapshot: BwfScoreSnapshot, pointResult?: PointResult) => void;
+  private readonly onPositionPlayer?: (x: number, z: number, serveBounds: ServeBounds | null) => void;
+  private readonly onPointSound?: (playerWon: boolean, matchEnded: boolean) => void;
+  private readonly onPlayerServeState?: (isServeReady: boolean) => void;
+
+  constructor(
+    scene: Scene,
+    onToast: (title: string, sub: string, kind?: 'info' | 'in' | 'out' | 'tape') => void,
+    onPlayHit: (shotType: ShotType, speedKmh?: number) => void,
+    onIncomingShot?: (targetPos: Vector3) => void,
+    onScoreUpdate?: (snapshot: BwfScoreSnapshot, pointResult?: PointResult) => void,
+    onPositionPlayer?: (x: number, z: number, serveBounds: ServeBounds | null) => void,
+    onPointSound?: (playerWon: boolean, matchEnded: boolean) => void,
+    onPlayerServeState?: (isServeReady: boolean) => void
+  ) {
+    this.builtInOpponentRig = new HumanoidRig(scene, true);
+    this.opponentRig = this.builtInOpponentRig;
+    this.opponentRig.root.rotation.y = Math.PI; // face +Z toward player!
+    this.opponentRig.root.position.copy(this.opponentPos);
+    this.opponentRig.setVisible(false);
+    this.opponentShadow = createContactShadow(scene);
+    this.opponentShadow.update(this.opponentPos.x, this.opponentPos.z, 0, false);
+    this.onToast = onToast;
+    this.onPlayHit = onPlayHit;
+    this.onIncomingShot = onIncomingShot;
+    this.onScoreUpdate = onScoreUpdate;
+    this.onPositionPlayer = onPositionPlayer;
+    this.onPointSound = onPointSound;
+    this.onPlayerServeState = onPlayerServeState;
+  }
+
+  public setOpponentRig(rig: ICharacterRig): void {
+    if (this.opponentRig === rig) return;
+    if (this.opponentRig !== this.builtInOpponentRig) {
+      this.opponentRig.dispose();
+    } else {
+      this.builtInOpponentRig.setVisible(false);
+    }
+    this.opponentRig = rig;
+    this.opponentRig.root.rotation.y = Math.PI;
+    this.opponentRig.root.position.copy(this.opponentPos);
+    this.opponentRig.setVisible(this.opponentActive);
+    const gripState = this.opponentGrip.update(1.0, this.opponentPose.fingerSqueeze);
+    this.opponentRig.applyPose(this.opponentPose, gripState, 0.016);
+  }
+
+  public restoreBuiltInOpponentRig(): void {
+    this.setOpponentRig(this.builtInOpponentRig);
+  }
+
+  public isWaitingForPlayerServe(): boolean {
+    return this.mode === 'ai' && this.rules.phase === 'player_serve';
+  }
+
+  public getOpponentReplayState(): {
+    visible: boolean;
+    pos: Vector3;
+    pose: SkeletonPose;
+    grip: GripType;
+    vel: Vector3;
+    mode: string;
+    isStroking: boolean;
+  } {
+    return {
+      visible: this.opponentActive,
+      pos: this.opponentPos.clone(),
+      pose: this.opponentPose,
+      grip: this.opponentGrip.currentGrip,
+      vel: this.opponentVel.clone(),
+      mode: this.opponentFootwork.mode,
+      isStroking: Boolean(this.opponentStroke),
+    };
+  }
+
+  public resetOpponentLocomotionBlend(): void {
+    this.opponentRig.resetLocomotionBlend?.();
+  }
+
+  public applyOpponentReplayFrame(
+    visible: boolean,
+    pos: Vector3,
+    pose: SkeletonPose,
+    gripType: GripType,
+    fingerSqueeze: number,
+    replayDt = 0.016,
+    mode = 'idle',
+    vel?: Vector3,
+    isStroking = false
+  ): void {
+    this.opponentRig.setVisible(visible);
+    this.opponentShadow.update(pos.x, pos.z, pose.hipOffsetY, visible);
+    if (!visible) return;
+    this.opponentRig.root.position.copy(pos);
+    this.opponentGrip.setTargetGrip(gripType);
+    const gripState = this.opponentGrip.update(1.0, fingerSqueeze);
+    const vx = vel ? vel.x : 0;
+    const vz = vel ? vel.z : 0;
+    this.opponentRig.updateLocomotion?.(mode, replayDt, isStroking, vx, vz, Math.hypot(vx, vz));
+    this.opponentRig.applyPose(pose, gripState, replayDt, undefined);
+  }
+
+  public setMode(mode: DrillMode, shuttle: ShuttlePhysics): void {
+    this.mode = mode;
+    this.rallyCount = 0;
+    this.opponentActive = mode === 'ai';
+    this.opponentRig.setVisible(this.opponentActive);
+    this.opponentShadow.update(0, -4.1, 0, this.opponentActive);
+    this.opponentPos.set(0, 0, -4.1);
+    this.opponentStroke = null;
+    this.opponentImpactPending = false;
+    this.opponentPrepPose = null;
+    this.opponentPrepBlend = 0;
+    this.opponentServeBlend = 0;
+    this.opponentRecoilAngle = 0;
+    this.opponentRecoilVel = 0;
+    this.opponentLegIkBlend = 1.0;
+    this.opponentFootwork.reset(this.opponentPos);
+    this.opponentPosture.reset();
+    this.opponentPose = this.opponentInertializer.snap(READY_POSE);
+    this.preSplitFired = false;
+    this.rallyPointResolved = false;
+    this.isServeShot = false;
+    shuttle.stop();
+
+    if (mode === 'ai') {
+      this.resetMatch(shuttle);
+    } else {
+      this.onPlayerServeState?.(false);
+      this.onPositionPlayer?.(0, 4.35, null);
+      this.feedTimer = 0.75;
+      this.onScoreUpdate?.(this.rules.getSnapshot());
+    }
+  }
+
+  public resetMatch(shuttle: ShuttlePhysics): void {
+    this.rules.resetMatch('player');
+    this.rallyCount = 0;
+    this.rallyPointResolved = false;
+    this.isServeShot = false;
+    this.prepareServePositions(shuttle);
+  }
+
+  public reServeCurrentPoint(shuttle: ShuttlePhysics): void {
+    if (this.mode !== 'ai') {
+      this.triggerImmediateFeed(shuttle);
+      return;
+    }
+    if (this.rules.phase === 'match_over') {
+      this.resetMatch(shuttle);
+      return;
+    }
+    if (this.rules.phase === 'game_over') {
+      this.rules.startNextGame();
+    }
+    this.rules.phase = this.rules.server === 'player' ? 'player_serve' : 'opponent_serve';
+    this.rallyCount = 0;
+    this.rules.rallyCount = 0;
+    this.rallyPointResolved = false;
+    this.isServeShot = false;
+    this.prepareServePositions(shuttle);
+  }
+
+  public prepareServePositions(shuttle: ShuttlePhysics): void {
+    const svc = this.rules.getServicePositions(this.rules.server);
+    this.opponentPos.set(svc.opponentPos.x, 0, svc.opponentPos.z);
+    this.opponentVel.set(0, 0, 0);
+    this.opponentStroke = null;
+    this.opponentImpactPending = false;
+    this.opponentPrepPose = null;
+    this.opponentPrepBlend = 0;
+    this.opponentServeBlend = 0;
+    this.opponentRecoilAngle = 0;
+    this.opponentRecoilVel = 0;
+    this.opponentLegIkBlend = 1.0;
+    this.opponentFootwork.reset(this.opponentPos);
+    this.opponentFootwork.snapFeetAround(this.opponentPos, -1);
+    this.opponentPosture.reset();
+    const isOppServe = this.rules.server === 'opponent';
+    this.opponentPose = this.opponentInertializer.snap(isOppServe ? SERVE_READY_POSE : READY_POSE);
+    this.opponentRig.resetLocomotionBlend?.();
+    this.opponentRig.root.position.copy(this.opponentPos);
+    this.opponentShadow.update(this.opponentPos.x, this.opponentPos.z, this.opponentPose.hipOffsetY, this.opponentActive);
+
+    this.onPositionPlayer?.(svc.playerPos.x, svc.playerPos.z, svc.playerServeBounds);
+
+    this.rules.phase = this.rules.server === 'player' ? 'player_serve' : 'opponent_serve';
+    this.onPlayerServeState?.(this.rules.phase === 'player_serve');
+    this.rallyPointResolved = false;
+    this.isServeShot = false;
+    this.phaseTimer = this.rules.phase === 'opponent_serve' ? 0.95 : 0;
+
+    shuttle.stop();
+    if (this.rules.phase === 'player_serve') {
+      shuttle.setHeldPose(
+        new Vector3(svc.playerPos.x + 0.16, 1.02, svc.playerPos.z - 0.40),
+        new Vector3(0, -0.55, -0.84)
+      );
+    } else {
+      shuttle.setHeldPose(
+        new Vector3(this.opponentPos.x - 0.16, 1.02, this.opponentPos.z + 0.40),
+        new Vector3(0, -0.55, 0.84)
+      );
+    }
+    this.onScoreUpdate?.(this.rules.getSnapshot());
+  }
+
+  public handlePlayerServe(
+    intent: ShotIntent,
+    aimTarget: Vector3,
+    player: PlayerController,
+    shuttle: ShuttlePhysics
+  ): boolean {
+    if (!this.isWaitingForPlayerServe()) return false;
+    const box = this.rules.getServeBox('player');
+    const result = player.executeServe(intent, aimTarget, shuttle, box);
+    this.rules.phase = 'rally';
+    this.onPlayerServeState?.(false);
+    this.isServeShot = true;
+    this.rallyPointResolved = false;
+    this.rallyCount = 1;
+    this.rules.rallyCount = 1;
+    this.rules.recordShot(result.speedKmh);
+    this.onScoreUpdate?.(this.rules.getSnapshot());
+    return true;
+  }
+
+  public triggerImmediateFeed(shuttle: ShuttlePhysics): void {
+    if (this.mode === 'ai') {
+      this.reServeCurrentPoint(shuttle);
+      return;
+    }
+    this.feedTimer = 0;
+    this.launchFeed(shuttle);
+  }
+
+  public notifyPlayerShot(speedKmh?: number): void {
+    this.isServeShot = false;
+    this.rallyCount++;
+    if (this.mode === 'ai') {
+      this.rules.rallyCount = this.rallyCount;
+      this.rules.recordShot(speedKmh);
+      this.onScoreUpdate?.(this.rules.getSnapshot());
+    }
+  }
+
+  public notifyBounce(pos: Vector3, isIn: boolean, lastHitter: string): void {
+    if (this.mode !== 'ai') {
+      const label = isIn ? '界內 IN' : '出界 OUT';
+      const who = lastHitter === 'player' ? '我方回球' : '來球落地';
+      this.onToast(label, `${who} · (${pos.x.toFixed(2)}m, ${pos.z.toFixed(2)}m)`, isIn ? 'in' : 'out');
+      this.rallyCount = 0;
+      this.feedTimer = 1.25;
+      return;
+    }
+
+    if (this.rallyPointResolved || this.rules.phase !== 'rally') return;
+    this.rallyPointResolved = true;
+
+    const hitter: Side = lastHitter === 'player' ? 'player' : 'opponent';
+    const receiver: Side = hitter === 'player' ? 'opponent' : 'player';
+    let winner: Side;
+    let reason: string;
+    let isAce = false;
+    let isServiceFault = false;
+
+    if (hitter === 'player' && pos.z > 0) {
+      winner = 'opponent';
+      reason = this.isServeShot ? '發球失誤 · 未過網' : '我方失誤 · 未過網';
+      isServiceFault = this.isServeShot;
+    } else if (hitter === 'opponent' && pos.z < 0) {
+      winner = 'player';
+      reason = this.isServeShot ? '對手發球失誤 · 未過網' : '對手失誤 · 未過網';
+      isServiceFault = this.isServeShot;
+    } else if (this.isServeShot) {
+      const serveBox = this.rules.getServeBox(hitter);
+      const legal = this.rules.isLegalServeLanding(pos.x, pos.z, hitter, serveBox);
+      if (legal) {
+        winner = hitter;
+        reason = hitter === 'player' ? '發球直接得分 ACE!' : '對手發球得分 ACE';
+        isAce = true;
+      } else {
+        winner = receiver;
+        reason = hitter === 'player' ? '發球出界 FAULT' : '對手發球失誤 FAULT';
+        isServiceFault = true;
+      }
+    } else if (isIn) {
+      winner = hitter;
+      reason = hitter === 'player' ? '界內得分 IN' : '對手界內得分 IN';
+    } else {
+      winner = receiver;
+      reason = hitter === 'player' ? '我方出界 OUT' : '對手出界 OUT';
+    }
+
+    this.applyAwardedPoint(winner, reason, { isAce, isServiceFault });
+  }
+
+  public notifyNetHit(lastHitter: string = 'player'): void {
+    if (this.mode !== 'ai') {
+      this.onToast('掛網 NET', '過網高度不足，重新發球中', 'out');
+      this.rallyCount = 0;
+      this.feedTimer = 1.15;
+      return;
+    }
+
+    if (this.rallyPointResolved || this.rules.phase !== 'rally') return;
+    this.rallyPointResolved = true;
+
+    const hitter: Side = lastHitter === 'player' ? 'player' : 'opponent';
+    const winner: Side = hitter === 'player' ? 'opponent' : 'player';
+    const reason = this.isServeShot
+      ? hitter === 'player'
+        ? '發球掛網 FAULT'
+        : '對手發球掛網 FAULT'
+      : hitter === 'player'
+        ? '我方掛網失分'
+        : '對手掛網得分';
+    this.applyAwardedPoint(winner, reason, { isServiceFault: this.isServeShot });
+  }
+
+  private applyAwardedPoint(
+    winner: Side,
+    reason: string,
+    opts?: { isAce?: boolean; isServiceFault?: boolean }
+  ): void {
+    const res = this.rules.awardPoint(winner, reason, {
+      isAce: opts?.isAce,
+      isServiceFault: opts?.isServiceFault,
+      rallyShots: this.rallyCount,
+    });
+    this.rallyCount = 0;
+    this.isServeShot = false;
+    this.phaseTimer = res.matchEnded ? 0 : res.gameEnded ? 2.2 : 1.35;
+
+    this.onPointSound?.(winner === 'player', res.matchEnded);
+    this.onScoreUpdate?.(this.rules.getSnapshot(), res);
+
+    const scoreText = `${this.rules.playerPoints} - ${this.rules.opponentPoints}`;
+    if (res.matchEnded) {
+      this.onToast(
+        winner === 'player' ? '比賽勝利！VICTORY' : '比賽結束 · DEFEAT',
+        `局數 ${this.rules.playerGames} - ${this.rules.opponentGames} · ${reason}`,
+        winner === 'player' ? 'in' : 'out'
+      );
+    } else if (res.gameEnded) {
+      this.onToast(
+        winner === 'player' ? '拿下此局！GAME' : '對手拿下此局',
+        `${scoreText} · ${reason}`,
+        winner === 'player' ? 'in' : 'out'
+      );
+    } else {
+      const prefix = winner === 'player' ? '我方得分' : '對手得分';
+      const calloutSuffix = res.callout ? ` · ${res.callout}` : '';
+      this.onToast(`${prefix} · ${scoreText}`, `${reason}${calloutSuffix}`, winner === 'player' ? 'in' : 'out');
+    }
+  }
+
+  public notifyNetTape(): void {
+    this.onToast('擦網滾網！', '運氣球！羽球減速彈過網帶', 'tape');
+  }
+
+  private launchOpponentServe(shuttle: ShuttlePhysics): void {
+    const box = this.rules.getServeBox('opponent');
+    // Legal diagonal target inside player's service court
+    const xMin = box === 'right' ? 0.35 : -2.25;
+    const xMax = box === 'right' ? 2.25 : -0.35;
+    const targetX = xMin + Math.random() * (xMax - xMin);
+
+    const r = Math.random();
+    let shotType: ShotType;
+    let targetZ: number;
+    if (r < 0.60) {
+      shotType = 'lift';
+      targetZ = 5.65 + Math.random() * 0.65;
+    } else if (r < 0.88) {
+      shotType = 'net';
+      targetZ = 2.35 + Math.random() * 0.35;
+    } else {
+      shotType = 'drive';
+      targetZ = 4.95 + Math.random() * 0.6;
+    }
+
+    const leftHand = this.opponentRig.getLeftHandWorldPosition();
+    const origin = new Vector3(
+      MathUtils.clamp(leftHand.x, this.opponentPos.x - 0.55, this.opponentPos.x + 0.55),
+      MathUtils.clamp(leftHand.y, 0.88, 1.12),
+      Math.min(-1.85, Math.max(this.opponentPos.z + 0.12, leftHand.z))
+    );
+    const target = new Vector3(targetX, 0, targetZ);
+    const spec = shotType === 'net' ? STROKE_LIBRARY.fh_net : STROKE_LIBRARY.fh_lift;
+    this.opponentStroke = spec;
+    this.opponentStrokeU = Math.max(0.22, spec.impactU - 0.05);
+    this.opponentStrokeStartU = this.opponentStrokeU;
+    this.opponentStrokeDuration = spec.duration;
+    this.opponentImpactPending = false;
+    this.opponentServeBlend = 0;
+    this.opponentGrip.setTargetGrip('forehand_v');
+
+    const solved = solveShotVelocity(origin, target, shotType, 'perfect', false);
+    shuttle.launch(origin, solved.velocity, 'opponent', shotType);
+    this.opponentRecoilVel = -MathUtils.clamp(solved.speedKmh / 160, 0.45, 2.2) * 3.8;
+    this.rules.phase = 'rally';
+    this.isServeShot = true;
+    this.rallyPointResolved = false;
+    this.rallyCount = 1;
+    this.rules.rallyCount = 1;
+    this.onScoreUpdate?.(this.rules.getSnapshot());
+    this.onIncomingShot?.(target);
+    this.onPlayHit(shotType, solved.speedKmh);
+  }
+
+  private launchFeed(shuttle: ShuttlePhysics): void {
+    let origin = new Vector3(0, 1.95, -5.6);
+    let target = new Vector3(0, 0, 4.9);
+    let shotType: ShotType = 'clear';
+
+    if (this.mode === 'clear') {
+      const tx = (Math.random() - 0.5) * 3.0;
+      const tz = 4.65 + Math.random() * 1.1;
+      origin.set(tx * 0.25, 2.25, -5.2);
+      target.set(tx, 0, tz);
+      shotType = 'clear';
+    } else if (this.mode === 'net') {
+      const tx = (Math.random() - 0.5) * 2.8;
+      const tz = 0.72 + Math.random() * 0.65;
+      origin.set(tx * 0.35, 2.35, -3.2);
+      target.set(tx, 0, tz);
+      shotType = 'drop';
+    } else if (this.mode === 'drive') {
+      this.driveSideToggle *= -1;
+      const tx = this.driveSideToggle * (0.95 + Math.random() * 0.85);
+      origin.set(tx * 0.4, 1.65, -4.4);
+      target.set(tx, 0, 4.4);
+      shotType = 'drive';
+    } else if (this.mode === 'footwork') {
+      const corner = Math.floor(Math.random() * 4);
+      if (corner === 0) {
+        target.set(1.9, 0, 5.5);
+        shotType = 'clear';
+        origin.set(0, 2.25, -5.2);
+      } else if (corner === 1) {
+        target.set(-1.9, 0, 5.5);
+        shotType = 'clear';
+        origin.set(0, 2.25, -5.2);
+      } else if (corner === 2) {
+        target.set(1.5, 0, 0.95);
+        shotType = 'drop';
+        origin.set(-0.4, 2.4, -3.4);
+      } else {
+        target.set(-1.5, 0, 0.95);
+        shotType = 'drop';
+        origin.set(0.4, 2.4, -3.4);
+      }
+    }
+
+    const solved = solveShotVelocity(origin, target, shotType, 'perfect', false);
+    shuttle.launch(origin, solved.velocity, 'feeder', shotType);
+    this.preSplitFired = false;
+    this.onIncomingShot?.(target);
+    this.onPlayHit(shotType);
+  }
+
+  public update(
+    dt: number,
+    shuttle: ShuttlePhysics,
+    playerPos?: Vector3,
+    playerLeftHandPos?: Vector3
+  ): void {
+    // Handle drill auto-feed OR official 21-point match state machine
+    if (this.mode !== 'ai') {
+      if (!shuttle.active) {
+        this.feedTimer -= dt;
+        if (!this.preSplitFired && this.feedTimer <= 0.08 && this.feedTimer > 0) {
+          this.preSplitFired = true;
+          this.onIncomingShot?.(new Vector3(0, 0, 3.8));
+        }
+        if (this.feedTimer <= 0) {
+          this.launchFeed(shuttle);
+        }
+      }
+      return;
+    }
+
+    // Match state machine
+    if (this.rules.phase === 'player_serve') {
+      if (playerLeftHandPos) {
+        shuttle.setHeldPose(playerLeftHandPos, new Vector3(0, -0.55, -0.84));
+      } else {
+        const px = playerPos ? playerPos.x : 1.05;
+        const pz = playerPos ? playerPos.z : 2.65;
+        shuttle.setHeldPose(new Vector3(px + 0.16, 1.02, pz - 0.40), new Vector3(0, -0.55, -0.84));
+      }
+    } else if (this.rules.phase === 'opponent_serve') {
+      const oppLeftHand = this.opponentRig.getLeftHandWorldPosition();
+      shuttle.setHeldPose(oppLeftHand, new Vector3(0, -0.55, 0.84));
+      this.phaseTimer -= dt;
+      if (this.phaseTimer <= 0) {
+        this.launchOpponentServe(shuttle);
+      }
+    } else if (this.rules.phase === 'point_pause') {
+      this.phaseTimer -= dt;
+      if (this.phaseTimer <= 0) {
+        this.prepareServePositions(shuttle);
+      }
+    } else if (this.rules.phase === 'game_over') {
+      this.phaseTimer -= dt;
+      if (this.phaseTimer <= 0) {
+        this.rules.startNextGame();
+        this.prepareServePositions(shuttle);
+      }
+    }
+
+    if (!this.opponentActive) return;
+
+    // Articulated AI opponent tracking & rallying
+    let targetX = this.opponentPos.x;
+    let targetZ = this.opponentPos.z;
+    const inRally = this.rules.phase === 'rally';
+    const isOppServe = this.rules.phase === 'opponent_serve';
+
+    if (inRally) {
+      targetX = 0;
+      targetZ = -3.9;
+    }
+
+    let desiredOppPrep: SkeletonPose | null = null;
+    if (inRally && shuttle.active && shuttle.lastHitter === 'player' && shuttle.velocity.z < 0) {
+      const pred = shuttle.predictTrajectory(2.0);
+      targetX = MathUtils.clamp(pred.landingPos.x, -2.6, 2.6);
+      targetZ = MathUtils.clamp(pred.landingPos.z, -6.2, -0.75);
+
+      if (!this.opponentStroke) {
+        const isBHPrep = pred.landingPos.x > this.opponentPos.x + 0.25;
+        if (pred.landingPos.z > -2.25) {
+          desiredOppPrep = isBHPrep ? PREP_POSES.bh_net : PREP_POSES.fh_net;
+        } else if (shuttle.position.y > 1.95 || pred.points.some((p) => p.y > 2.6)) {
+          desiredOppPrep = isBHPrep ? PREP_POSES.bh_overhead : PREP_POSES.fh_overhead;
+        } else {
+          desiredOppPrep = isBHPrep ? PREP_POSES.bh_drive : PREP_POSES.fh_drive;
+        }
+        this.opponentGrip.setTargetGrip(isBHPrep ? 'backhand_thumb' : 'forehand_v');
+      }
+
+      const predShort = shuttle.predictTrajectory(0.6);
+      const predPt = predShort.points[Math.min(predShort.points.length - 1, 13)] ?? shuttle.position;
+      const dist = Math.hypot(predPt.x - this.opponentPos.x, predPt.z - this.opponentPos.z);
+      const aiMaxReach = shuttle.getSpeedKmh() > 260 ? 1.32 : 1.42;
+
+      if (
+        !this.opponentStroke &&
+        predPt.z < -0.25 &&
+        predPt.y <= 2.75 &&
+        dist < aiMaxReach
+      ) {
+        const isBH = predPt.x > this.opponentPos.x + 0.25; // opponent faces +Z!
+        const nearNet = this.opponentPos.z > -2.1;
+        let strokeId: keyof typeof STROKE_LIBRARY = 'fh_clear';
+        if (predPt.y > 2.05) {
+          strokeId = isBH ? 'bh_clear' : Math.random() > 0.55 ? 'fh_drop' : 'fh_clear';
+          this.opponentTargetShot = strokeId === 'fh_drop' ? 'drop' : 'clear';
+        } else if (nearNet) {
+          strokeId = isBH ? 'bh_lift' : 'fh_lift';
+          this.opponentTargetShot = 'lift';
+        } else {
+          strokeId = isBH ? 'bh_drive' : 'fh_drive';
+          this.opponentTargetShot = 'drive';
+        }
+        const spec = STROKE_LIBRARY[strokeId];
+        const off = STROKE_IMPACT_OFFSETS[strokeId];
+        // Mirror player-space offset for opponent rotated 180° around Y
+        targetX = MathUtils.clamp(predPt.x + off.x, -2.6, 2.6);
+        targetZ = MathUtils.clamp(predPt.z + off.z, -6.2, -0.75);
+        this.opponentStroke = spec;
+        this.opponentStrokeU = spec.prepU;
+        this.opponentStrokeStartU = spec.prepU;
+        this.opponentStrokeDuration = MathUtils.clamp(0.22 / Math.max(0.1, spec.impactU - spec.prepU), spec.duration * 0.65, spec.duration * 1.25);
+        this.opponentPlannedImpact.copy(predPt);
+        this.opponentImpactPending = true;
+        this.opponentInertializer.triggerTransition(0.10);
+        this.opponentGrip.setTargetGrip(spec.grip);
+      }
+    } else if (!this.opponentStroke && !isOppServe) {
+      this.opponentGrip.setTargetGrip('relaxed_ready');
+    }
+
+    if (desiredOppPrep) {
+      this.opponentPrepPose = desiredOppPrep;
+      this.opponentPrepBlend = Math.min(1, this.opponentPrepBlend + dt * 5.2);
+    } else {
+      this.opponentPrepBlend = Math.max(0, this.opponentPrepBlend - dt * 4.5);
+    }
+
+    // Move opponent smoothly and drive authentic directional footwork!
+    const prevOppX = this.opponentPos.x;
+    const prevOppZ = this.opponentPos.z;
+    const moveSpeed = inRally ? 4.9 : 0;
+    if (moveSpeed > 0) {
+      this.opponentPos.x = MathUtils.lerp(this.opponentPos.x, targetX, Math.min(1, moveSpeed * dt * 0.9));
+      this.opponentPos.z = MathUtils.lerp(this.opponentPos.z, targetZ, Math.min(1, moveSpeed * dt * 0.9));
+    }
+
+    const safeDt = Math.max(1e-4, dt);
+    // Transform world velocity into opponent's local frame (opponent faces +Z => rotate 180°)
+    const oppLocalVx = -(this.opponentPos.x - prevOppX) / safeDt;
+    const oppLocalVz = -(this.opponentPos.z - prevOppZ) / safeDt;
+    this.opponentVel.set(oppLocalVx, 0, oppLocalVz);
+    const oppFw = this.opponentFootwork.update(
+      dt,
+      this.opponentPos,
+      oppLocalVx,
+      oppLocalVz,
+      Math.hypot(oppLocalVx, oppLocalVz) > 0.4,
+      -1
+    );
+
+    let desiredPose: SkeletonPose = oppFw.pose;
+    let shouldFireImpact = false;
+    if (this.opponentStroke) {
+      this.opponentServeBlend = 0;
+      const spec = this.opponentStroke;
+      this.opponentStrokeU += dt / Math.max(0.12, this.opponentStrokeDuration);
+      if (this.opponentImpactPending && this.opponentStrokeU >= spec.impactU) {
+        shouldFireImpact = true;
+      }
+      if (this.opponentStrokeU >= 1.0) {
+        this.opponentStroke = null;
+        this.opponentInertializer.triggerTransition(0.22);
+        this.opponentLegIkBlend = Math.min(1, this.opponentLegIkBlend + dt / 0.18);
+      } else {
+        desiredPose = sampleStrokePose(spec, this.opponentStrokeU);
+        this.opponentLegIkBlend = Math.max(0, this.opponentLegIkBlend - dt / 0.09);
+        this.opponentFootwork.syncFeetNear(this.opponentPos, -1, dt);
+      }
+    } else if (isOppServe) {
+      this.opponentGrip.setTargetGrip('forehand_v');
+      this.opponentServeBlend = Math.min(1, this.opponentServeBlend + dt * 7.5);
+      const backswingT = this.phaseTimer < 0.24 ? MathUtils.clamp(1 - this.phaseTimer / 0.24, 0, 1) : 0;
+      const serveTarget = blendPoses(SERVE_READY_POSE, SERVE_BACKSWING_POSE, backswingT * backswingT);
+      desiredPose = blendPoses(oppFw.pose, serveTarget, this.opponentServeBlend);
+      this.opponentLegIkBlend = Math.min(1, this.opponentLegIkBlend + dt / 0.18);
+    } else if (this.opponentPrepPose && this.opponentPrepBlend > 0.01) {
+      this.opponentServeBlend = 0;
+      desiredPose = blendUpperBody(oppFw.pose, this.opponentPrepPose, this.opponentPrepBlend);
+      this.opponentLegIkBlend = Math.min(1, this.opponentLegIkBlend + dt / 0.18);
+    } else {
+      this.opponentServeBlend = 0;
+      this.opponentLegIkBlend = Math.min(1, this.opponentLegIkBlend + dt / 0.18);
+    }
+
+    // Integrate opponent post-impact damped wrist/racket recoil spring
+    const kRec = 420;
+    const cRec = 2 * Math.sqrt(kRec) * 0.62;
+    const recDt = Math.min(dt, 1 / 60);
+    this.opponentRecoilVel += (-kRec * this.opponentRecoilAngle - cRec * this.opponentRecoilVel) * recDt;
+    this.opponentRecoilAngle = MathUtils.clamp(
+      this.opponentRecoilAngle + this.opponentRecoilVel * recDt,
+      -0.22,
+      0.14
+    );
+    if (Math.abs(this.opponentRecoilAngle) > 1e-4) {
+      desiredPose = {
+        ...desiredPose,
+        rWristRot: [
+          desiredPose.rWristRot[0] + this.opponentRecoilAngle,
+          desiredPose.rWristRot[1],
+          desiredPose.rWristRot[2],
+        ],
+      };
+    }
+
+    // Mirror shuttle position into opponent local -Z/+X frame for DynamicPostureLayer head/eye tracking
+    const mirroredShuttle =
+      !isOppServe && shuttle.active
+        ? new Vector3(
+            2 * this.opponentPos.x - shuttle.position.x,
+            shuttle.position.y,
+            2 * this.opponentPos.z - shuttle.position.z
+          )
+        : new Vector3(this.opponentPos.x, 1.55, this.opponentPos.z - 4.0);
+
+    desiredPose = this.opponentPosture.apply(desiredPose, {
+      dt,
+      playerPos: this.opponentPos,
+      velocity: this.opponentVel,
+      isStroking: Boolean(this.opponentStroke),
+      shuttlePos: isOppServe ? null : mirroredShuttle,
+      isServeReady: isOppServe,
+    });
+
+    const oppLegIK = { ...oppFw.legIK, weight: this.opponentLegIkBlend };
+
+    this.opponentPose = this.opponentInertializer.update(desiredPose, dt, this.opponentStroke ? 32 : 18);
+    const gripState = this.opponentGrip.update(dt, this.opponentPose.fingerSqueeze);
+    const oppSpeed = Math.hypot(oppLocalVx, oppLocalVz);
+    this.opponentRig.root.position.copy(this.opponentPos);
+    this.opponentRig.updateLocomotion?.(
+      this.opponentFootwork.mode,
+      dt,
+      Boolean(this.opponentStroke),
+      oppLocalVx,
+      oppLocalVz,
+      oppSpeed
+    );
+    this.opponentRig.applyPose(this.opponentPose, gripState, dt, oppLegIK);
+
+    // AI 3D contact-aim convergence (transform world error into opponent 180° local frame!)
+    if (this.opponentStroke && this.opponentImpactPending) {
+      const impactTarget = this.opponentStroke.impactU;
+      const span = Math.max(0.04, impactTarget - this.opponentStrokeStartU);
+      const t = MathUtils.clamp((this.opponentStrokeU - this.opponentStrokeStartU) / span, 0, 1);
+      const aimW = t * t * (3 - 2 * t);
+      if (aimW > 0.05) {
+        const liveTarget = shuttle.active
+          ? this.opponentPlannedImpact.clone().lerp(shuttle.position, aimW)
+          : this.opponentPlannedImpact;
+        const aimedPose: SkeletonPose = {
+          ...this.opponentPose,
+          spineRot: [...this.opponentPose.spineRot],
+          chestRot: [...this.opponentPose.chestRot],
+          rShoulderRot: [...this.opponentPose.rShoulderRot],
+          rWristRot: [...this.opponentPose.rWristRot],
+        };
+        for (let iter = 0; iter < 2; iter++) {
+          const headPos = this.opponentRig.getRacketHeadWorldPosition();
+          const shoulderPos = this.opponentRig.getRightShoulderWorldPosition();
+          const errW = liveTarget.clone().sub(headPos);
+          const errLen = errW.length();
+          if (errLen <= 0.03 || errLen > 1.25) break;
+          // Opponent is rotated 180° around Y: local = (-x, y, -z)
+          const errL = new Vector3(-errW.x, errW.y, -errW.z);
+          const rW = headPos.sub(shoulderPos);
+          const rL = new Vector3(-rW.x, rW.y, -rW.z);
+          const rLenSq = Math.max(0.20, rL.lengthSq());
+          const deltaOmega = rL.cross(errL).multiplyScalar(1 / rLenSq);
+          const scale = aimW * 0.55;
+          const dPitch = MathUtils.clamp(deltaOmega.x * scale, -0.26, 0.26);
+          const dYaw = MathUtils.clamp(deltaOmega.y * scale, -0.22, 0.22);
+          const dRoll = MathUtils.clamp(deltaOmega.z * scale, -0.26, 0.26);
+          aimedPose.rShoulderRot[0] += dPitch * 0.8;
+          aimedPose.rShoulderRot[1] += dYaw * 0.8;
+          aimedPose.rShoulderRot[2] += dRoll * 0.8;
+          aimedPose.rWristRot[0] += MathUtils.clamp(dPitch * 0.25, -0.12, 0.12);
+          aimedPose.rWristRot[2] += MathUtils.clamp(dRoll * 0.25, -0.12, 0.12);
+          aimedPose.spineRot[1] += dYaw * 0.2;
+          this.opponentRig.applyPose(aimedPose, gripState, 0, oppLegIK);
+        }
+        this.opponentPose = aimedPose;
+      }
+    }
+
+    if (shouldFireImpact && this.opponentImpactPending) {
+      this.opponentImpactPending = false;
+      const stretchDist = Math.hypot(shuttle.position.x - this.opponentPos.x, shuttle.position.z - this.opponentPos.z);
+      const variance = stretchDist > 1.05 ? (Math.random() - 0.5) * 0.36 : 0;
+      const aimX = (Math.random() - 0.5) * 3.6 + variance;
+      const aimZ =
+        this.opponentTargetShot === 'drop'
+          ? 1.15 + Math.random() * 0.85
+          : this.opponentTargetShot === 'drive'
+            ? 4.0 + Math.random() * 1.1
+            : 4.9 + Math.random() * 0.9;
+      const oppHead = this.opponentRig.getRacketHeadWorldPosition();
+      const start = shuttle.position.clone().lerp(oppHead, 0.50);
+      start.z = Math.min(-0.25, start.z);
+      start.y = MathUtils.clamp(start.y, 0.45, 2.75);
+      const aimVec = new Vector3(aimX, 0, aimZ);
+      const solved = solveShotVelocity(start, aimVec, this.opponentTargetShot, 'perfect');
+      shuttle.launch(start, solved.velocity, 'opponent', this.opponentTargetShot);
+      this.opponentRecoilVel = -MathUtils.clamp(solved.speedKmh / 160, 0.45, 2.2) * 3.8;
+      this.isServeShot = false;
+      this.rallyCount++;
+      this.rules.rallyCount = this.rallyCount;
+      this.rules.recordShot(solved.speedKmh);
+      this.onScoreUpdate?.(this.rules.getSnapshot());
+      this.onIncomingShot?.(aimVec);
+      this.onPlayHit(this.opponentTargetShot, solved.speedKmh);
+    }
+
+    this.opponentShadow.update(this.opponentPos.x, this.opponentPos.z, this.opponentPose.hipOffsetY, true);
+  }
+}

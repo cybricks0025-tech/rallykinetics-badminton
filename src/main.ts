@@ -1,0 +1,917 @@
+import './style.css';
+import { ACESFilmicToneMapping, type AnimationClip, type Object3D, PCFSoftShadowMap, Scene, WebGLRenderer } from 'three';
+import { COURT, type CameraMode, type DrillMode, SLOW_MO_LEVELS } from './config/constants.ts';
+import { AudioManager } from './core/AudioManager.ts';
+import { CameraRig } from './core/CameraRig.ts';
+import { InputManager } from './core/InputManager.ts';
+import { TouchControls } from './core/TouchControls.ts';
+import { ShuttlePhysics } from './physics/ShuttlePhysics.ts';
+import { buildBadmintonCourt } from './scene/CourtBuilder.ts';
+import { ShuttleVisual } from './scene/ShuttleVisual.ts';
+import { FOOTWORK_LABELS, type FootworkPreviewKind } from './character/FootworkSystem.ts';
+import { GlbHumanoidRig } from './character/GlbHumanoidRig.ts';
+import { GRIP_LIBRARY, type GripType } from './character/GripSystem.ts';
+import { PlayerController } from './character/PlayerController.ts';
+import { type LocomotionSlot, type RecordedPoseClip } from './character/RigAdapter.ts';
+import { STROKE_LIBRARY, getStrokePhaseLabel, type StrokeId } from './character/StrokeKinematics.ts';
+import { VideoPoseTracker } from './character/VideoPoseTracker.ts';
+import { HudController, type PoseLabCamPreset, type PoseLabSelection } from './game/HudController.ts';
+import { MatchController } from './game/MatchController.ts';
+import { ReplaySystem } from './game/ReplaySystem.ts';
+
+const appEl = document.getElementById('app')!;
+const renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = PCFSoftShadowMap;
+renderer.toneMapping = ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+appEl.appendChild(renderer.domElement);
+
+const scene = new Scene();
+const courtRefs = buildBadmintonCourt(scene, renderer);
+const shuttleVisual = new ShuttleVisual(scene, 1.55);
+const audio = new AudioManager();
+const cameraRig = new CameraRig(window.innerWidth / window.innerHeight, renderer.domElement);
+const input = new InputManager(renderer.domElement);
+const TOUCH_PREF_KEY = 'rallykinetics.touchControls';
+const touchControls = new TouchControls({
+  onStickMove: (x, z) => input.setVirtualStick(x, z),
+  onShot: (intent, swipeX) => {
+    void audio.unlock().then(() => refreshAudioHud());
+    input.triggerVirtualShot(intent, swipeX);
+  },
+  onAimSwipe: (swipeX) => input.setTouchAimSwipe(swipeX),
+  onLunge: () => {
+    void audio.unlock().then(() => refreshAudioHud());
+    input.triggerVirtualLunge();
+  },
+});
+const videoTracker = new VideoPoseTracker();
+const replay = new ReplaySystem();
+
+let slowMoIdx = 0;
+let isPaused = false;
+let hitStopTimer = 0;
+let helpersEnabled = true;
+let poseLabOpen = false;
+let poseLabPlaying = false;
+let mocapPanelOpen = false;
+let poseLabStroke: PoseLabSelection = 'ready';
+let poseLabU = 0.56;
+
+// Forward declare match & hud so event callbacks stay strongly typed
+let hud: HudController;
+let match: MatchController;
+
+const shuttle = new ShuttlePhysics({
+  onBounce: (pos, isIn, lastHitter) => {
+    audio.playBounce();
+    match.notifyBounce(pos, isIn, lastHitter);
+  },
+  onNetHit: (pos) => {
+    audio.playNetHit();
+    courtRefs.triggerNetRipple(
+      pos.x,
+      pos.y,
+      shuttle.velocity.z <= 0 ? 1 : -1,
+      Math.min(1.3, 0.5 + shuttle.getSpeedKmh() / 160)
+    );
+    match.notifyNetHit(shuttle.lastHitter);
+  },
+  onNetTape: (pos) => {
+    audio.playNetTape();
+    courtRefs.triggerNetRipple(pos.x, pos.y, shuttle.velocity.z >= 0 ? 1 : -1, 0.62);
+    match.notifyNetTape();
+  },
+});
+
+const player = new PlayerController(
+  scene,
+  (result) => {
+    audio.playHit(result.shotType, result.quality, 1.0, result.speedKmh);
+    shuttleVisual.triggerImpactBurst(result.contactPos, result.shotType, result.quality, result.launchVel);
+    if (result.shotType === 'smash') {
+      hitStopTimer = result.quality === 'perfect' ? 0.032 : 0.016;
+      cameraRig.triggerImpactKick(result.isJump ? 1.0 : 0.78);
+      input.triggerRumble(0.85, 0.45, 95);
+    } else if (result.shotType === 'clear' || result.shotType === 'drive' || result.shotType === 'lift') {
+      hitStopTimer = result.quality === 'perfect' ? 0.016 : 0;
+      cameraRig.triggerImpactKick(0.32);
+      input.triggerRumble(0.32, 0.22, 55);
+    } else {
+      input.triggerRumble(0.08, 0.16, 35);
+    }
+    // Only advance rally shot counter for return strokes (serves manage rallyCount in handlePlayerServe)
+    if (!result.qualityLabel.startsWith('發球')) {
+      match.notifyPlayerShot(result.speedKmh);
+    }
+    hud.showToast(
+      `${result.strokeLabel} · ${Math.round(result.speedKmh)} km/h`,
+      `${result.gripInfo.shortLabel} · ${result.qualityLabel}`,
+      result.quality === 'perfect' ? 'in' : 'info'
+    );
+  },
+  () => audio.playShoeSqueak(),
+  (shotType) => audio.playSwingWhoosh(shotType)
+);
+
+const applyMode = (mode: DrillMode) => {
+  player.resetHome();
+  match.setMode(mode, shuttle);
+  hud.setActiveMode(mode);
+  hud.updateScoreboard(match.rules.getSnapshot(), mode === 'ai');
+  touchControls.setServeMode(match.isWaitingForPlayerServe());
+  syncTouchSuppression();
+};
+
+const syncTouchSuppression = () => {
+  const matchOver = match?.mode === 'ai' && match?.rules.phase === 'match_over';
+  touchControls.setSuppressed(poseLabOpen || mocapPanelOpen || replay.isActive() || Boolean(matchOver));
+};
+
+const setTouchMode = (enabled: boolean, persist = true) => {
+  input.setTouchMode(enabled);
+  touchControls.setEnabled(enabled);
+  hud.setTouchModeState(enabled);
+  touchControls.setServeMode(match.isWaitingForPlayerServe());
+  syncTouchSuppression();
+  if (persist) {
+    try {
+      localStorage.setItem(TOUCH_PREF_KEY, enabled ? '1' : '0');
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
+  }
+};
+
+const toggleTouchMode = () => {
+  setTouchMode(!input.isTouchMode(), true);
+};
+
+const cycleCamera = () => {
+  const mode = cameraRig.cycleMode();
+  hud.setCameraLabel(mode);
+  hud.setPaused(isPaused, mode);
+};
+
+const cycleSlowMo = () => {
+  slowMoIdx = (slowMoIdx + 1) % SLOW_MO_LEVELS.length;
+  hud.setSlowMoLabel(SLOW_MO_LEVELS[slowMoIdx]);
+};
+
+const togglePause = () => {
+  isPaused = !isPaused;
+  hud.setPaused(isPaused, cameraRig.mode);
+};
+
+const cycleGripPreview = () => {
+  const override = player.grip.cycleManualPreview();
+  hud.setGripPreviewLabel(override ? GRIP_LIBRARY[override].shortLabel : null);
+  if (override && cameraRig.mode !== 'biomechanics') {
+    hud.showToast(`握拍鎖定：${GRIP_LIBRARY[override].shortLabel}`, '按 V 切換至「握拍/動作特寫」視角可近距離旋轉檢視八角柄', 'info');
+  }
+};
+
+const toggleHelpers = () => {
+  helpersEnabled = !helpersEnabled;
+  courtRefs.setHelpersVisible(helpersEnabled);
+  hud.setHelpersEnabled(helpersEnabled);
+};
+
+const resetFeed = () => {
+  replay.stop();
+  hud.setReplayActive(false);
+  if (match.mode === 'ai') {
+    match.reServeCurrentPoint(shuttle);
+  } else {
+    player.resetHome();
+    match.triggerImmediateFeed(shuttle);
+  }
+};
+
+const refreshAudioHud = () => {
+  hud.setAudioState(audio.isUnlocked(), audio.isMuted(), audio.getVolume());
+};
+
+const toggleAudio = () => {
+  const active = audio.toggleMute();
+  if (active) {
+    void audio.unlock().then(() => refreshAudioHud());
+  }
+  refreshAudioHud();
+};
+
+const handleVolumeChange = (vol01: number) => {
+  audio.setVolume(vol01);
+  if (vol01 > 0 && audio.isMuted()) {
+    audio.setMuted(false);
+  }
+  if (!audio.isUnlocked()) {
+    void audio.unlock().then(() => refreshAudioHud());
+  }
+  refreshAudioHud();
+};
+
+const toggleReplay = () => {
+  if (replay.isActive()) {
+    replay.stop();
+    player.rig.resetLocomotionBlend?.();
+    match.resetOpponentLocomotionBlend();
+    hud.setReplayActive(false);
+    syncTouchSuppression();
+    return;
+  }
+  if (replay.start()) {
+    player.rig.resetLocomotionBlend?.();
+    match.resetOpponentLocomotionBlend();
+    hud.setReplayActive(true);
+    syncTouchSuppression();
+    hud.showToast('REPLAY · 精采回放', '場邊低角度 0.45x 慢動作重播中', 'info');
+  } else {
+    hud.showToast('尚無回放畫面', '請先在場上移動或對打數秒再按 C', 'tape');
+  }
+};
+
+// Cached bundled locomotion clips so switching male/female or loading opponent avoids duplicate fetches
+const MODEL_BASE = `${import.meta.env.BASE_URL}models`;
+const BUNDLED_LOCO_FILES: { file: string; slot: LocomotionSlot[]; expectedName?: string }[] = [
+  { file: `${MODEL_BASE}/anim/idle.glb`, slot: ['idle'] },
+  { file: `${MODEL_BASE}/anim/run_fwd.glb`, slot: ['approach_forward'] },
+  { file: `${MODEL_BASE}/anim/run_back.glb`, slot: ['rear_fh', 'rear_bh'] },
+  { file: `${MODEL_BASE}/anim/strafe_left.glb`, slot: ['chasse_left'] },
+  { file: `${MODEL_BASE}/anim/strafe_right.glb`, slot: ['chasse_right'] },
+  { file: `${MODEL_BASE}/anim/crouch_left.glb`, slot: [] },
+  { file: `${MODEL_BASE}/anim/crouch_right.glb`, slot: [] },
+];
+let cachedLocoPack: { file: string; clips: AnimationClip[]; sourceRoot: Object3D; slots: LocomotionSlot[] }[] | null = null;
+
+async function ensureBundledLocoPack() {
+  if (cachedLocoPack) return cachedLocoPack;
+  const loaded = await Promise.all(
+    BUNDLED_LOCO_FILES.map(async (entry) => {
+      const { clips, sourceRoot } = await GlbHumanoidRig.loadAnimationClipsFromUrl(entry.file);
+      return { file: entry.file, clips, sourceRoot, slots: entry.slot };
+    })
+  );
+  cachedLocoPack = loaded;
+  return loaded;
+}
+
+async function loadBundledAthlete(gender: 'male' | 'female', target: 'player' | 'opponent'): Promise<void> {
+  const url = `${MODEL_BASE}/athlete_${gender}.glb`;
+  const label = gender === 'male' ? 'athlete_male.glb' : 'athlete_female.glb';
+  try {
+    const [{ rig, report }, locoPack] = await Promise.all([
+      GlbHumanoidRig.loadFromUrl(url, label, scene, target === 'opponent'),
+      ensureBundledLocoPack(),
+    ]);
+
+    for (const entry of locoPack) {
+      if (entry.clips.length === 0) continue;
+      const added = rig.addExternalClips(entry.clips, entry.sourceRoot);
+      const clipName = added[0];
+      if (!clipName) continue;
+      for (const slot of entry.slots) {
+        rig.bindLocomotionClip(slot, clipName, 1.0);
+        if (target === 'player') {
+          player.locomotionBindings.set(slot, { slot, clipName, speedScale: 1.0 });
+        }
+      }
+    }
+
+    if (target === 'player') {
+      player.setRig(rig);
+      hud.setMocapRigStatus(
+        `已載入：${report.fileName}（蒙皮真人 · 核心骨骼 ${report.mappedCount}/${report.totalCore} · 已自動掛載羽球拍與 2D 動捕步法）`
+      );
+      hud.setMocapClipOptions(player.getAllAvailableClipNames());
+      hud.setLocomotionBindingsList(player.getLocomotionBindings());
+    } else {
+      match.setOpponentRig(rig);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[loadBundledAthlete] Failed to load ${url}:`, err);
+    if (target === 'player') {
+      hud.setMocapRigStatus(`內建選手載入失敗（已退回幾何骨架）：${msg}`);
+    }
+  }
+}
+
+const applyPoseLab = () => {
+  let label = '待機準備 (Ready)';
+  if (poseLabStroke.startsWith('fw_')) {
+    const kind = poseLabStroke.slice(3) as FootworkPreviewKind;
+    player.setDebugFootwork(kind, poseLabU);
+    const map: Record<FootworkPreviewKind, string> = {
+      split: FOOTWORK_LABELS.split_step,
+      chasse: FOOTWORK_LABELS.chasse_right,
+      rear: FOOTWORK_LABELS.rear_fh,
+      lunge: FOOTWORK_LABELS.lunge_brake,
+      bh_lunge: '反手上網右腳箭步 (BH Right-Leg Lunge)',
+    };
+    label = map[kind];
+  } else {
+    const strokeId = poseLabStroke as StrokeId | 'ready';
+    const preserveGrip = strokeId === 'ready' ? (player.grip.manualOverrideGrip ?? undefined) : undefined;
+    player.setDebugPose(strokeId, poseLabU, preserveGrip);
+    label =
+      strokeId === 'ready'
+        ? '待機準備 (Ready)'
+        : getStrokePhaseLabel(STROKE_LIBRARY[strokeId], poseLabU, false, false);
+  }
+  hud.setPoseLabState(poseLabStroke, poseLabU, label);
+  const override = player.grip.manualOverrideGrip;
+  hud.setGripPreviewLabel(override ? GRIP_LIBRARY[override].shortLabel : null);
+};
+
+const applyPoseLabCam = (preset: PoseLabCamPreset) => {
+  cameraRig.setMode('biomechanics');
+  hud.setCameraLabel('biomechanics');
+  hud.setPaused(isPaused, 'biomechanics');
+  if (preset === 'side') {
+    cameraRig.setOrbit(1.48, 0.08, 4.45);
+  } else if (preset === 'front') {
+    cameraRig.setOrbit(0.62, 0.1, 3.85);
+  } else {
+    cameraRig.setOrbit(1.05, 0.16, 0.68);
+  }
+};
+
+const openPoseLab = () => {
+  mocapPanelOpen = false;
+  poseLabOpen = true;
+  isPaused = true;
+  hud.setPoseLabOpen(true);
+  syncTouchSuppression();
+  applyPoseLabCam('side');
+  applyPoseLab();
+};
+
+const closePoseLab = () => {
+  poseLabOpen = false;
+  poseLabPlaying = false;
+  isPaused = false;
+  player.grip.manualOverrideGrip = null;
+  hud.setGripPreviewLabel(null);
+  hud.setPoseLabPlaying(false);
+  hud.setPoseLabOpen(false);
+  hud.setPaused(false, cameraRig.mode);
+  syncTouchSuppression();
+};
+
+const togglePoseLab = () => {
+  if (poseLabOpen) {
+    closePoseLab();
+  } else {
+    openPoseLab();
+  }
+};
+
+const toggleMocapPanel = () => {
+  mocapPanelOpen = !mocapPanelOpen;
+  if (mocapPanelOpen && poseLabOpen) {
+    poseLabOpen = false;
+    isPaused = false;
+    hud.setPaused(false, cameraRig.mode);
+  }
+  hud.setMocapPanelOpen(mocapPanelOpen);
+  syncTouchSuppression();
+};
+
+const handleTrackVideoFile = async (file: File, previewCanvas: HTMLCanvasElement) => {
+  try {
+    hud.setVideoTrackStatus(`正在啟動 AI 骨架追蹤：${file.name} ...`, true);
+    const clip = await videoTracker.trackVideoFile(file, previewCanvas, (_pct, status) => {
+      hud.setVideoTrackStatus(status, true);
+    });
+    player.addVideoClip(clip);
+    hud.setMocapClipOptions(player.getAllAvailableClipNames());
+    hud.setVideoTrackStatus(
+      `追蹤完成：${clip.name}（共 ${clip.frames.length} 幀 · ${clip.duration.toFixed(1)}s），已可預覽與綁定球路！`,
+      true
+    );
+    hud.showToast('AI 影片動捕完成！', `${clip.name} · ${clip.frames.length} 幀`, 'in');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    hud.setVideoTrackStatus(`追蹤失敗：${msg}`, false);
+    hud.showToast('影片追蹤失敗', msg, 'out');
+  }
+};
+
+const handleExportVideoJson = (clipName: string) => {
+  const clip = player.videoClips.get(clipName);
+  if (!clip) {
+    hud.showToast('無可匯出的影片動作', '請先用 AI 追蹤影片產生動作片段', 'tape');
+    return;
+  }
+  const blob = new Blob([JSON.stringify(clip, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${clip.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+const handleImportVideoJson = async (file: File) => {
+  try {
+    const text = await file.text();
+    const clip = JSON.parse(text) as RecordedPoseClip;
+    if (!clip || !Array.isArray(clip.frames) || clip.frames.length === 0) {
+      throw new Error('JSON 缺少有效 frames 動作資料');
+    }
+    player.addVideoClip(clip);
+    hud.setMocapClipOptions(player.getAllAvailableClipNames());
+    hud.setVideoTrackStatus(`已匯入動作 JSON：${clip.name}（${clip.frames.length} 幀）`, false);
+    hud.showToast('已匯入動作 JSON', `${clip.name}`, 'in');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    hud.showToast('JSON 匯入失敗', msg, 'out');
+  }
+};
+
+const handleImportGlbModel = async (file: File) => {
+  const url = URL.createObjectURL(file);
+  try {
+    hud.setMocapRigStatus(`正在載入並對應骨骼：${file.name} ...`);
+    const { rig, report } = await GlbHumanoidRig.loadFromUrl(url, file.name, scene, false);
+    player.setRig(rig);
+    hud.setMocapRigStatus(
+      `已載入：${report.fileName}（核心骨骼對應 ${report.mappedCount}/${report.totalCore}${report.hasRacketHand ? ' · 已自動掛載羽球拍' : ' · 未找到右手腕骨'}）`
+    );
+    const autoBound = rig.autoBindLocomotionByName();
+    if (autoBound.length > 0) {
+      for (const b of autoBound) {
+        player.locomotionBindings.set(b.slot, b);
+      }
+    }
+    hud.setMocapClipOptions(player.getAllAvailableClipNames());
+    hud.setLocomotionBindingsList(player.getLocomotionBindings());
+    hud.showToast('3D 角色已匯入！', `${report.fileName} · 骨骼對應 ${report.mappedCount}/${report.totalCore}`, 'in');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    hud.setMocapRigStatus(`載入失敗：${msg}`);
+    hud.showToast('模型載入失敗', msg, 'out');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+};
+
+const handleImportGlbAnim = async (file: File) => {
+  if (!(player.rig instanceof GlbHumanoidRig)) {
+    hud.showToast('請先匯入 .glb 角色', '影片動捕動畫片段需綁定至已匯入的人形 .glb 骨架', 'tape');
+    return;
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const { clips, sourceRoot } = await GlbHumanoidRig.loadAnimationClipsFromUrl(url);
+    if (clips.length === 0) {
+      hud.showToast('未偵測到動畫', `${file.name} 內不含 AnimationClip 軌道`, 'out');
+      return;
+    }
+    const added = player.rig.addExternalClips(clips, sourceRoot);
+    const autoBound = player.rig.autoBindLocomotionByName();
+    for (const b of autoBound) {
+      player.locomotionBindings.set(b.slot, b);
+    }
+    hud.setMocapClipOptions(player.getAllAvailableClipNames());
+    hud.setLocomotionBindingsList(player.getLocomotionBindings());
+    hud.showToast(
+      '動捕動畫已匯入',
+      `新增 ${added.length} 個片段${autoBound.length > 0 ? ` · 自動綁定 ${autoBound.length} 個步法` : ''}`,
+      'in'
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    hud.showToast('動畫載入失敗', msg, 'out');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+};
+
+hud = new HudController({
+  onSelectMode: applyMode,
+  onCycleCamera: cycleCamera,
+  onCycleSlowMo: cycleSlowMo,
+  onTogglePause: togglePause,
+  onCycleGripPreview: cycleGripPreview,
+  onToggleHelpers: toggleHelpers,
+  onResetFeed: resetFeed,
+  onToggleReplay: toggleReplay,
+  onToggleAudio: toggleAudio,
+  onToggleTouchMode: toggleTouchMode,
+  onVolumeChange: handleVolumeChange,
+  onVolumeCommit: () => {
+    if (audio.isUnlocked() && !audio.isMuted() && audio.getVolume() > 0) {
+      audio.playConfirmPing();
+    }
+  },
+  onTogglePoseLab: togglePoseLab,
+  onClosePoseLab: closePoseLab,
+  onPoseLabSelectStroke: (stroke) => {
+    poseLabStroke = stroke;
+    if (stroke !== 'ready') {
+      player.grip.manualOverrideGrip = null;
+    }
+    applyPoseLab();
+  },
+  onPoseLabPhaseChange: (u) => {
+    poseLabU = u;
+    applyPoseLab();
+  },
+  onPoseLabTogglePlay: () => {
+    poseLabPlaying = !poseLabPlaying;
+    hud.setPoseLabPlaying(poseLabPlaying);
+  },
+  onPoseLabCamPreset: applyPoseLabCam,
+  onToggleMocapPanel: toggleMocapPanel,
+  onCloseMocapPanel: () => {
+    mocapPanelOpen = false;
+    hud.setMocapPanelOpen(false);
+    syncTouchSuppression();
+  },
+  onSelectPreset: (preset) => void loadBundledAthlete(preset, 'player'),
+  onImportGlbModel: (file) => void handleImportGlbModel(file),
+  onRestoreBuiltInRig: () => {
+    player.restoreBuiltInRig();
+    hud.setMocapRigStatus('目前使用：內建雕塑運動員（雙腳 2-Bone IK 貼地鎖定）');
+    hud.setMocapClipOptions(player.getAllAvailableClipNames());
+    hud.setMocapBindingsList(player.getMocapBindings());
+    hud.setLocomotionBindingsList(player.getLocomotionBindings());
+  },
+  onFlipRigFacing: () => {
+    if (player.rig instanceof GlbHumanoidRig) {
+      const flipped = player.rig.toggleFacingFlip();
+      hud.showToast('已翻轉角色朝向', flipped ? '已套用 180°（Mixamo/RPM +Z 匯出）' : '已切換為 0°（-Z 朝向）', 'info');
+    } else {
+      hud.showToast('內建角色不需翻轉', '僅匯入的 .glb 角色支援 180° 朝向切換', 'info');
+    }
+  },
+  onImportGlbAnim: (file) => void handleImportGlbAnim(file),
+  onBindMocapClip: (clipName, strokeId, impactU) => {
+    const isVideo = player.videoClips.has(clipName);
+    player.bindMocapClip({
+      clipName,
+      strokeId,
+      impactU,
+      speedScale: 1.0,
+      source: isVideo ? 'video' : 'glb',
+    });
+    hud.setMocapBindingsList(player.getMocapBindings());
+    hud.showToast('動捕片段已綁定', `${STROKE_LIBRARY[strokeId].label} ← ${clipName}`, 'in');
+  },
+  onPreviewMocapClip: (clipName, impactU) => {
+    if (player.previewMocapClip(clipName, impactU)) {
+      isPaused = true;
+      applyPoseLabCam('side');
+      hud.showToast('預覽動捕片段', `${clipName} @ ${Math.round(impactU * 100)}%`, 'info');
+    } else {
+      hud.showToast('無法預覽', '請先追蹤影片或匯入 .glb 動捕動畫片段', 'tape');
+    }
+  },
+  onClearMocapBindings: () => {
+    player.clearMocapBindings();
+    hud.setMocapBindingsList([]);
+    hud.showToast('已重設動捕綁定', '回復使用內建生物力學揮拍動作', 'info');
+  },
+  onBindLocomotionClip: (slot, clipName) => {
+    if (player.bindLocomotionClip(slot, clipName, 1.0)) {
+      hud.setLocomotionBindingsList(player.getLocomotionBindings());
+      hud.showToast('步法動捕已綁定', `${slot} ← ${clipName}`, 'in');
+    } else {
+      hud.showToast('請先匯入 .glb 角色', '步法動捕混成樹需搭配蒙皮人形 .glb 骨架與動畫檔', 'tape');
+    }
+  },
+  onClearLocomotionBindings: () => {
+    player.clearLocomotionBindings();
+    hud.setLocomotionBindingsList([]);
+    hud.showToast('已清除步法動捕', '回復使用內建 IK 步態＋速度脈衝', 'info');
+  },
+  onTrackVideoFile: (file, previewCanvas) => void handleTrackVideoFile(file, previewCanvas),
+  onExportVideoJson: handleExportVideoJson,
+  onImportVideoJson: (file) => void handleImportVideoJson(file),
+  onRematch: () => {
+    replay.stop();
+    hud.setReplayActive(false);
+    match.resetMatch(shuttle);
+  },
+  onSwitchToDrills: () => applyMode('clear'),
+});
+
+match = new MatchController(
+  scene,
+  (title, sub, kind) => hud.showToast(title, sub, kind),
+  (shotType, speedKmh) => audio.playHit(shotType, 'perfect', 0.72, speedKmh),
+  (targetPos) => player.triggerAutoSplitStep(targetPos.x),
+  (snapshot) => {
+    hud.updateScoreboard(snapshot, match.mode === 'ai');
+    touchControls.setServeMode(match.isWaitingForPlayerServe());
+    syncTouchSuppression();
+  },
+  (x, z, serveBounds) => {
+    player.placeAt(x, z);
+    player.setServeBounds(serveBounds);
+  },
+  (playerWon, matchEnded) => {
+    if (matchEnded) {
+      audio.playMatchFanfare(playerWon);
+    } else {
+      audio.playPointChime(playerWon);
+    }
+  },
+  (isServeReady) => player.setServeReady(isServeReady)
+);
+
+hud.setHelpersEnabled(helpersEnabled);
+// Launch directly into BWF 21-point singles match with broadcast TV camera!
+cameraRig.setMode('bwf');
+applyMode('ai');
+hud.setCameraLabel(cameraRig.mode);
+hud.setSlowMoLabel(SLOW_MO_LEVELS[slowMoIdx]);
+refreshAudioHud();
+
+// Initialize mobile landscape touch mode from saved preference or coarse-pointer auto-detect
+let initialTouch = TouchControls.shouldAutoEnable();
+try {
+  const saved = localStorage.getItem(TOUCH_PREF_KEY);
+  if (saved === '1') initialTouch = true;
+  else if (saved === '0') initialTouch = false;
+} catch {
+  // Ignore storage errors
+}
+setTouchMode(initialTouch, false);
+
+// Auto-load bundled Ready Player Me skinned athletes + 2D locomotion mocap blend space
+void loadBundledAthlete('male', 'player');
+void loadBundledAthlete('female', 'opponent');
+
+// Unlock Web Audio on first user interaction; keep listeners until context actually enters 'running'
+const unlockOnce = (e: Event) => {
+  if ((e.target as HTMLElement | null)?.closest?.('#btn-audio, #slider-volume')) {
+    return;
+  }
+  void audio.unlock().then((ok) => {
+    refreshAudioHud();
+    if (ok) {
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('touchstart', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    }
+  });
+};
+window.addEventListener('pointerdown', unlockOnce);
+window.addEventListener('touchstart', unlockOnce, { passive: true });
+window.addEventListener('keydown', unlockOnce);
+
+const handleViewportResize = () => {
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  cameraRig.resize(window.innerWidth, window.innerHeight);
+  touchControls.handleViewportChange();
+};
+window.addEventListener('resize', handleViewportResize);
+window.addEventListener('orientationchange', handleViewportResize);
+
+let lastTime = performance.now();
+
+function animate(now: number): void {
+  requestAnimationFrame(animate);
+
+  const realDt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+  lastTime = now;
+
+  const frame = input.poll(realDt, cameraRig.camera);
+
+  if (frame.toggleReplayPressed) toggleReplay();
+  if (frame.toggleMutePressed) toggleAudio();
+  if (frame.escapePressed && replay.isActive()) {
+    replay.stop();
+    player.rig.resetLocomotionBlend?.();
+    match.resetOpponentLocomotionBlend();
+    hud.setReplayActive(false);
+  }
+
+  // Highlight Replay Playback Mode (courtside low sweep @ 0.45x slow-mo)
+  if (replay.isActive()) {
+    const step = replay.step(realDt);
+    if (step) {
+      const f = step.frame;
+      const rDt = realDt * 0.45;
+      player.applyReplayFrame(
+        f.playerPos,
+        f.playerPose,
+        f.playerGrip,
+        f.playerPose.fingerSqueeze,
+        rDt,
+        f.playerMode,
+        f.playerVel,
+        f.playerStroking
+      );
+      match.applyOpponentReplayFrame(
+        f.opponentVisible,
+        f.opponentPos,
+        f.opponentPose,
+        f.opponentGrip,
+        f.opponentPose.fingerSqueeze,
+        rDt,
+        f.opponentMode,
+        f.opponentVel,
+        f.opponentStroking
+      );
+      shuttleVisual.updateEffects(realDt);
+      shuttleVisual.sync(f.shuttlePos, f.shuttleQuat, [], f.shuttleSpeedKmh, f.shuttleActive);
+      courtRefs.updateArena(realDt);
+      courtRefs.updateLandingMarker(null, 0, true);
+      courtRefs.updateAimReticle(null, false);
+      cameraRig.updateReplay(realDt, f.shuttlePos, f.playerPos, step.progress01);
+      renderer.render(scene, cameraRig.camera);
+      if (step.done) {
+        replay.stop();
+        player.rig.resetLocomotionBlend?.();
+        match.resetOpponentLocomotionBlend();
+        hud.setReplayActive(false);
+      }
+      return;
+    }
+  }
+
+  if (frame.cycleCameraPressed) cycleCamera();
+  if (frame.toggleSlowMoPressed) cycleSlowMo();
+  if (frame.togglePausePressed) togglePause();
+  if (frame.toggleGripPreviewPressed) cycleGripPreview();
+  if (frame.toggleHelpersPressed) toggleHelpers();
+  if (frame.resetFeedPressed) resetFeed();
+  if (frame.drillSelect) applyMode(frame.drillSelect);
+
+  const simDt = isPaused ? 0 : realDt * SLOW_MO_LEVELS[slowMoIdx];
+  let effectiveSimDt = simDt;
+  if (!isPaused && hitStopTimer > 0) {
+    hitStopTimer = Math.max(0, hitStopTimer - realDt);
+    effectiveSimDt = 0;
+  }
+
+  if (effectiveSimDt > 0) {
+    if (frame.lungeDashPressed) {
+      player.triggerBurstLunge(frame.moveX, frame.moveZ);
+    }
+    if (frame.shotAction) {
+      if (match.isWaitingForPlayerServe()) {
+        if (match.handlePlayerServe(frame.shotAction, frame.aimTarget, player, shuttle)) {
+          input.consumeShotBuffer();
+        }
+      } else {
+        const fired = player.tryRequestShot(frame.shotAction, frame.aimTarget, shuttle);
+        if (fired) {
+          input.consumeShotBuffer();
+        }
+      }
+    }
+
+    shuttle.update(effectiveSimDt);
+    player.update(effectiveSimDt, frame.moveX, frame.moveZ, shuttle);
+    match.update(
+      effectiveSimDt,
+      shuttle,
+      player.position,
+      player.rig.getLeftHandWorldPosition()
+    );
+
+    const pState = player.getReplayState();
+    const oppState = match.getOpponentReplayState();
+    replay.record(effectiveSimDt, {
+      shuttlePos: shuttle.position,
+      shuttleQuat: shuttle.orientationQuat,
+      shuttleActive: shuttle.active,
+      shuttleSpeedKmh: shuttle.getSpeedKmh(),
+      playerPos: pState.pos,
+      playerPose: pState.pose,
+      playerGrip: pState.grip,
+      playerVel: pState.vel,
+      playerMode: pState.mode,
+      playerStroking: pState.isStroking,
+      opponentVisible: oppState.visible,
+      opponentPos: oppState.pos,
+      opponentPose: oppState.pose,
+      opponentGrip: oppState.grip,
+      opponentVel: oppState.vel,
+      opponentMode: oppState.mode,
+      opponentStroking: oppState.isStroking,
+    });
+  } else if (poseLabOpen && poseLabPlaying) {
+    // Loop Pose Lab animation smoothly at 0.45x slow-mo for hands-free inspection!
+    poseLabU = (poseLabU + realDt * 0.48) % 1.0;
+    applyPoseLab();
+  } else if (isPaused) {
+    // Preserve the exact paused stroke pose & leg IK while allowing live grip inspection (G key)
+    // (Skip during hitStopTimer freeze so we never wipe locoBlendWeight mid-rally!)
+    const pausedPose = player.getCurrentPose();
+    const gripState = player.grip.update(realDt, pausedPose.fingerSqueeze);
+    player.rig.applyPose(pausedPose, gripState, realDt, player.getLastLegIK());
+  }
+
+  // Update visual shuttle, arena atmosphere & markers
+  courtRefs.updateArena(realDt);
+  shuttleVisual.updateEffects(realDt);
+  shuttleVisual.sync(
+    shuttle.position,
+    shuttle.orientationQuat,
+    shuttle.trajectoryHistory,
+    shuttle.getSpeedKmh(),
+    shuttle.active
+  );
+
+  if (shuttle.active && shuttle.lastHitter !== 'player') {
+    const pred = shuttle.predictTrajectory(2.4);
+    const isIn =
+      Math.abs(pred.landingPos.x) <= COURT.HALF_SINGLES_WIDTH &&
+      Math.abs(pred.landingPos.z) <= COURT.HALF_LENGTH;
+    const urgency = 1 - Math.min(1, pred.timeToLand / 1.4);
+    const inSweetSpot =
+      pred.timeToLand <= 0.42 &&
+      Math.hypot(pred.landingPos.x - player.position.x, pred.landingPos.z - player.position.z) <= 1.95;
+    courtRefs.updateLandingMarker(pred.landingPos, urgency, isIn, inSweetSpot);
+  } else {
+    courtRefs.updateLandingMarker(null, 0, true);
+  }
+  courtRefs.updateAimReticle(frame.aimTarget, cameraRig.mode !== 'biomechanics');
+
+  // Update camera & render
+  const racketHandPos = player.rig.getRacketHandWorldPosition();
+  cameraRig.update(realDt, player.position, racketHandPos, shuttle.position, isPaused);
+  renderer.render(scene, cameraRig.camera);
+
+  // Update HUD telemetry
+  hud.updateTelemetry(
+    realDt,
+    player.grip.getInfo(),
+    player.getPhaseLabel(),
+    shuttle.launchSpeedKmh,
+    shuttle.active ? shuttle.getSpeedKmh() : 0,
+    shuttle.apexY,
+    match.rallyCount,
+    frame.gamepadConnected,
+    frame.gamepadName
+  );
+}
+
+requestAnimationFrame(animate);
+
+// Lightweight debug/inspection hook for biomechanical pose & grip verification
+(window as unknown as { __badmintonDebug?: unknown }).__badmintonDebug = {
+  setPose(strokeId: StrokeId | 'ready', u = 0.56, grip?: GripType) {
+    isPaused = true;
+    hud.setPaused(true, cameraRig.mode);
+    player.setDebugPose(strokeId, u, grip);
+  },
+  setCamera(mode: CameraMode, yaw?: number, pitch?: number, radius?: number) {
+    cameraRig.setMode(mode);
+    hud.setCameraLabel(mode);
+    hud.setPaused(isPaused, mode);
+    if (yaw !== undefined || pitch !== undefined || radius !== undefined) {
+      cameraRig.setOrbit(yaw, pitch, radius);
+    }
+  },
+  resume() {
+    isPaused = false;
+    player.grip.manualOverrideGrip = null;
+    hud.setPaused(false, cameraRig.mode);
+  },
+  getRigInfo() {
+    const isGlb = player.rig instanceof GlbHumanoidRig;
+    return {
+      isGlb,
+      fileName: isGlb ? (player.rig as GlbHumanoidRig).report.fileName : 'builtin',
+      mappedCount: isGlb ? (player.rig as GlbHumanoidRig).report.mappedCount : 0,
+      locoBindings: player.getLocomotionBindings().map((b) => `${b.slot}:${b.clipName}`),
+      mode: player.footwork.mode,
+      replayActive: replay.isActive(),
+    };
+  },
+  triggerDive(side: 'fh' | 'bh' = 'fh') {
+    isPaused = false;
+    hud.setPaused(false, cameraRig.mode);
+    player.triggerDebugDive(side);
+  },
+  toggleReplay() {
+    toggleReplay();
+  },
+  getAudioState() {
+    return audio.getDebugInfo();
+  },
+  getMatchState() {
+    return match.rules.getSnapshot();
+  },
+  setTouchMode(enabled: boolean) {
+    setTouchMode(Boolean(enabled), false);
+  },
+  setPreset(preset: 'male' | 'female' | 'builtin') {
+    if (preset === 'builtin') {
+      player.restoreBuiltInRig();
+      hud.setMocapRigStatus('目前使用：內建雕塑運動員（雙腳 2-Bone IK 貼地鎖定）');
+    } else {
+      void loadBundledAthlete(preset, 'player');
+    }
+  },
+};

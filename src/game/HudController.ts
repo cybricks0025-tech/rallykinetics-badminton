@@ -1,0 +1,534 @@
+import {
+  CAMERA_MODE_LABELS,
+  type CameraMode,
+  type DrillMode,
+} from '../config/constants.ts';
+import { type GripInfo } from '../character/GripSystem.ts';
+import { type LocomotionMocapBinding, type LocomotionSlot, type MocapBinding } from '../character/RigAdapter.ts';
+import { STROKE_LIBRARY, type StrokeId } from '../character/StrokeKinematics.ts';
+import type { BwfScoreSnapshot } from './BwfRules.ts';
+
+export type PoseLabCamPreset = 'side' | 'front' | 'grip';
+export type PoseLabSelection = StrokeId | 'ready' | 'fw_split' | 'fw_chasse' | 'fw_rear' | 'fw_lunge' | 'fw_bh_lunge';
+
+export interface HudCallbacks {
+  onSelectMode: (mode: DrillMode) => void;
+  onCycleCamera: () => void;
+  onCycleSlowMo: () => void;
+  onTogglePause: () => void;
+  onCycleGripPreview: () => void;
+  onToggleHelpers: () => void;
+  onResetFeed: () => void;
+  onToggleReplay: () => void;
+  onToggleAudio: () => void;
+  onToggleTouchMode?: () => void;
+  onVolumeChange: (vol01: number) => void;
+  onVolumeCommit?: () => void;
+  onTogglePoseLab: () => void;
+  onClosePoseLab: () => void;
+  onPoseLabSelectStroke: (stroke: PoseLabSelection) => void;
+  onPoseLabPhaseChange: (u: number) => void;
+  onPoseLabTogglePlay: () => void;
+  onPoseLabCamPreset: (preset: PoseLabCamPreset) => void;
+  onToggleMocapPanel: () => void;
+  onCloseMocapPanel: () => void;
+  onSelectPreset: (preset: 'male' | 'female') => void;
+  onImportGlbModel: (file: File) => void;
+  onRestoreBuiltInRig: () => void;
+  onFlipRigFacing: () => void;
+  onImportGlbAnim: (file: File) => void;
+  onBindMocapClip: (clipName: string, strokeId: StrokeId, impactU: number) => void;
+  onPreviewMocapClip: (clipName: string, impactU: number) => void;
+  onClearMocapBindings: () => void;
+  onBindLocomotionClip: (slot: LocomotionSlot, clipName: string) => void;
+  onClearLocomotionBindings: () => void;
+  onTrackVideoFile: (file: File, previewCanvas: HTMLCanvasElement) => void;
+  onExportVideoJson: (clipName: string) => void;
+  onImportVideoJson: (file: File) => void;
+  onRematch?: () => void;
+  onSwitchToDrills?: () => void;
+}
+
+export class HudController {
+  private readonly gripEl = document.getElementById('hud-grip')!;
+  private readonly gripDescEl = document.getElementById('hud-grip-desc')!;
+  private readonly phaseEl = document.getElementById('hud-phase')!;
+  private readonly launchSpeedEl = document.getElementById('hud-launch-speed')!;
+  private readonly liveSpeedEl = document.getElementById('hud-live-speed')!;
+  private readonly apexEl = document.getElementById('hud-apex')!;
+  private readonly rallyEl = document.getElementById('hud-rally')!;
+  private readonly toastEl = document.getElementById('hud-toast')!;
+  private readonly toastTitleEl = document.getElementById('hud-toast-title')!;
+  private readonly toastSubEl = document.getElementById('hud-toast-sub')!;
+  private readonly orbitHintEl = document.getElementById('hud-orbit-hint')!;
+  private readonly gamepadDotEl = document.getElementById('hud-gamepad-dot')!;
+  private readonly gamepadTextEl = document.getElementById('hud-gamepad-text')!;
+
+  private readonly btnCamera = document.getElementById('btn-camera')!;
+  private readonly btnSlowMo = document.getElementById('btn-slowmo')!;
+  private readonly btnPause = document.getElementById('btn-pause')!;
+  private readonly btnGrip = document.getElementById('btn-grip')!;
+  private readonly btnHelpers = document.getElementById('btn-helpers')!;
+  private readonly btnFeed = document.getElementById('btn-feed')!;
+  private readonly btnReplay = document.getElementById('btn-replay')!;
+  private readonly btnAudio = document.getElementById('btn-audio')!;
+  private readonly btnTouchMode = document.getElementById('btn-touch-mode')!;
+  private readonly sliderVolume = document.getElementById('slider-volume') as HTMLInputElement;
+  private readonly replayBadgeEl = document.getElementById('hud-replay-badge')!;
+  private readonly btnPoseLab = document.getElementById('btn-poselab')!;
+  private readonly poseLabPanel = document.getElementById('pose-lab-panel')!;
+  private readonly btnPoseLabClose = document.getElementById('btn-poselab-close')!;
+  private readonly btnPoseLabPlay = document.getElementById('btn-poselab-play')!;
+  private readonly btnMocap = document.getElementById('btn-mocap')!;
+  private readonly mocapPanel = document.getElementById('mocap-panel')!;
+  private readonly btnMocapClose = document.getElementById('btn-mocap-close')!;
+  private readonly btnPresetMale = document.getElementById('btn-preset-male')!;
+  private readonly btnPresetFemale = document.getElementById('btn-preset-female')!;
+  private readonly inputGlbModel = document.getElementById('input-glb-model') as HTMLInputElement;
+  private readonly inputGlbAnim = document.getElementById('input-glb-anim') as HTMLInputElement;
+  private readonly inputVideoTrack = document.getElementById('input-video-track') as HTMLInputElement;
+  private readonly inputPoseJson = document.getElementById('input-pose-json') as HTMLInputElement;
+  private readonly btnExportJson = document.getElementById('btn-export-json')!;
+  private readonly videoTrackCanvas = document.getElementById('video-track-canvas') as HTMLCanvasElement;
+  private readonly videoTrackStatus = document.getElementById('video-track-status')!;
+  private readonly btnRestoreRig = document.getElementById('btn-restore-rig')!;
+  private readonly btnFlipRig = document.getElementById('btn-flip-rig')!;
+  private readonly btnClearBindings = document.getElementById('btn-clear-bindings')!;
+  private readonly mocapRigStatus = document.getElementById('mocap-rig-status')!;
+  private readonly selectMocapClip = document.getElementById('select-mocap-clip') as HTMLSelectElement;
+  private readonly selectMocapStroke = document.getElementById('select-mocap-stroke') as HTMLSelectElement;
+  private readonly inputMocapImpact = document.getElementById('input-mocap-impact') as HTMLInputElement;
+  private readonly btnBindClip = document.getElementById('btn-bind-clip')!;
+  private readonly btnPreviewClip = document.getElementById('btn-preview-clip')!;
+  private readonly mocapBindingsList = document.getElementById('mocap-bindings-list')!;
+  private readonly selectLocoSlot = document.getElementById('select-loco-slot') as HTMLSelectElement;
+  private readonly btnBindLoco = document.getElementById('btn-bind-loco')!;
+  private readonly btnClearLoco = document.getElementById('btn-clear-loco')!;
+  private readonly locoBindingsList = document.getElementById('loco-bindings-list')!;
+  private readonly posePhaseSlider = document.getElementById('pose-phase-slider') as HTMLInputElement;
+  private readonly posePhasePct = document.getElementById('pose-phase-pct')!;
+  private readonly posePhaseName = document.getElementById('pose-phase-name')!;
+  private readonly poseStrokeButtons = Array.from(
+    document.querySelectorAll('#poselab-strokes button, #poselab-footwork button')
+  );
+  private readonly poseQuickButtons = Array.from(document.querySelectorAll('.poselab-quick button'));
+  private readonly poseCamButtons = Array.from(document.querySelectorAll('.poselab-cams button'));
+  private readonly modeButtons = Array.from(document.querySelectorAll('#mode-buttons button'));
+
+  // BWF Broadcast Scoreboard, Drawer, Service Prompt & Match Result Modal
+  private readonly bwfScoreboard = document.getElementById('bwf-scoreboard')!;
+  private readonly bwfGameLabel = document.getElementById('bwf-game-label')!;
+  private readonly bwfCallout = document.getElementById('bwf-callout')!;
+  private readonly bwfRally = document.getElementById('bwf-rally')!;
+  private readonly bwfServeP = document.getElementById('bwf-serve-p')!;
+  private readonly bwfServeO = document.getElementById('bwf-serve-o')!;
+  private readonly bwfHistP = document.getElementById('bwf-hist-p')!;
+  private readonly bwfHistO = document.getElementById('bwf-hist-o')!;
+  private readonly bwfGamesP = document.getElementById('bwf-games-p')!;
+  private readonly bwfGamesO = document.getElementById('bwf-games-o')!;
+  private readonly bwfPtsP = document.getElementById('bwf-pts-p')!;
+  private readonly bwfPtsO = document.getElementById('bwf-pts-o')!;
+  private readonly labTelemetryPanel = document.getElementById('lab-telemetry-panel')!;
+  private readonly btnMatchMode = document.getElementById('btn-match-mode')!;
+  private readonly btnToolsToggle = document.getElementById('btn-tools-toggle')!;
+  private readonly toolsDrawer = document.getElementById('tools-drawer')!;
+  private readonly btnLabTelemetry = document.getElementById('btn-lab-telemetry')!;
+  private readonly servePrompt = document.getElementById('hud-serve-prompt')!;
+  private readonly serveText = document.getElementById('hud-serve-text')!;
+  private readonly matchModal = document.getElementById('match-result-modal')!;
+  private readonly matchCard = this.matchModal.querySelector('.match-card') as HTMLElement;
+  private readonly matchResultTitle = document.getElementById('match-result-title')!;
+  private readonly matchResultSets = document.getElementById('match-result-sets')!;
+  private readonly mstatRallies = document.getElementById('mstat-rallies')!;
+  private readonly mstatLongest = document.getElementById('mstat-longest')!;
+  private readonly mstatPeak = document.getElementById('mstat-peak')!;
+  private readonly mstatAces = document.getElementById('mstat-aces')!;
+  private readonly btnRematch = document.getElementById('btn-rematch')!;
+  private readonly btnToDrills = document.getElementById('btn-to-drills')!;
+
+  private toastTimer = 0;
+  private showLabTelemetryInMatch = false;
+
+  constructor(callbacks: HudCallbacks) {
+    for (const btn of this.modeButtons) {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-mode') as DrillMode;
+        callbacks.onSelectMode(mode);
+      });
+    }
+    this.btnMatchMode.addEventListener('click', () => callbacks.onSelectMode('ai'));
+    this.btnToolsToggle.addEventListener('click', () => {
+      const hidden = this.toolsDrawer.classList.toggle('hidden');
+      this.btnToolsToggle.textContent = hidden ? '訓練 / 工具 ▾' : '訓練 / 工具 ▴';
+      this.btnToolsToggle.classList.toggle('active', !hidden);
+    });
+    this.btnLabTelemetry.addEventListener('click', () => {
+      this.showLabTelemetryInMatch = !this.showLabTelemetryInMatch;
+      this.labTelemetryPanel.classList.toggle('hidden', !this.showLabTelemetryInMatch);
+      this.btnLabTelemetry.classList.toggle('active', this.showLabTelemetryInMatch);
+    });
+    this.btnRematch.addEventListener('click', () => callbacks.onRematch?.());
+    this.btnToDrills.addEventListener('click', () => callbacks.onSwitchToDrills?.());
+    this.btnCamera.addEventListener('click', callbacks.onCycleCamera);
+    this.btnSlowMo.addEventListener('click', callbacks.onCycleSlowMo);
+    this.btnPause.addEventListener('click', callbacks.onTogglePause);
+    this.btnGrip.addEventListener('click', callbacks.onCycleGripPreview);
+    this.btnHelpers.addEventListener('click', callbacks.onToggleHelpers);
+    this.btnFeed.addEventListener('click', callbacks.onResetFeed);
+    this.btnReplay.addEventListener('click', callbacks.onToggleReplay);
+    this.btnAudio.addEventListener('click', callbacks.onToggleAudio);
+    this.btnTouchMode.addEventListener('click', () => callbacks.onToggleTouchMode?.());
+    this.sliderVolume.addEventListener('input', () => {
+      callbacks.onVolumeChange(Number(this.sliderVolume.value) / 100);
+    });
+    this.sliderVolume.addEventListener('change', () => {
+      callbacks.onVolumeCommit?.();
+    });
+    this.btnPoseLab.addEventListener('click', callbacks.onTogglePoseLab);
+    this.btnPoseLabClose.addEventListener('click', callbacks.onClosePoseLab);
+    this.btnPoseLabPlay.addEventListener('click', callbacks.onPoseLabTogglePlay);
+    this.btnMocap.addEventListener('click', callbacks.onToggleMocapPanel);
+    this.btnMocapClose.addEventListener('click', callbacks.onCloseMocapPanel);
+    this.btnPresetMale.addEventListener('click', () => callbacks.onSelectPreset('male'));
+    this.btnPresetFemale.addEventListener('click', () => callbacks.onSelectPreset('female'));
+    this.btnRestoreRig.addEventListener('click', callbacks.onRestoreBuiltInRig);
+    this.btnFlipRig.addEventListener('click', callbacks.onFlipRigFacing);
+    this.btnClearBindings.addEventListener('click', callbacks.onClearMocapBindings);
+
+    this.inputGlbModel.addEventListener('change', () => {
+      const file = this.inputGlbModel.files?.[0];
+      if (file) callbacks.onImportGlbModel(file);
+      this.inputGlbModel.value = '';
+    });
+    this.inputGlbAnim.addEventListener('change', () => {
+      const file = this.inputGlbAnim.files?.[0];
+      if (file) callbacks.onImportGlbAnim(file);
+      this.inputGlbAnim.value = '';
+    });
+    this.inputVideoTrack.addEventListener('change', () => {
+      const file = this.inputVideoTrack.files?.[0];
+      if (file) callbacks.onTrackVideoFile(file, this.videoTrackCanvas);
+      this.inputVideoTrack.value = '';
+    });
+    this.inputPoseJson.addEventListener('change', () => {
+      const file = this.inputPoseJson.files?.[0];
+      if (file) callbacks.onImportVideoJson(file);
+      this.inputPoseJson.value = '';
+    });
+    this.btnExportJson.addEventListener('click', () => {
+      callbacks.onExportVideoJson(this.selectMocapClip.value);
+    });
+    this.btnBindClip.addEventListener('click', () => {
+      const clipName = this.selectMocapClip.value;
+      const strokeId = this.selectMocapStroke.value as StrokeId;
+      const impactPct = Math.max(10, Math.min(95, Number(this.inputMocapImpact.value) || 56));
+      if (clipName) callbacks.onBindMocapClip(clipName, strokeId, impactPct / 100);
+    });
+    this.btnPreviewClip.addEventListener('click', () => {
+      const clipName = this.selectMocapClip.value;
+      const impactPct = Math.max(10, Math.min(95, Number(this.inputMocapImpact.value) || 56));
+      if (clipName) callbacks.onPreviewMocapClip(clipName, impactPct / 100);
+    });
+    this.btnBindLoco.addEventListener('click', () => {
+      const clipName = this.selectMocapClip.value;
+      const slot = this.selectLocoSlot.value as LocomotionSlot;
+      if (clipName) callbacks.onBindLocomotionClip(slot, clipName);
+    });
+    this.btnClearLoco.addEventListener('click', callbacks.onClearLocomotionBindings);
+
+    for (const btn of this.poseStrokeButtons) {
+      btn.addEventListener('click', () => {
+        const stroke = btn.getAttribute('data-stroke') as PoseLabSelection;
+        callbacks.onPoseLabSelectStroke(stroke);
+      });
+    }
+    this.posePhaseSlider.addEventListener('input', () => {
+      const pct = Number(this.posePhaseSlider.value);
+      callbacks.onPoseLabPhaseChange(pct / 100);
+    });
+    for (const btn of this.poseQuickButtons) {
+      btn.addEventListener('click', () => {
+        const pct = Number(btn.getAttribute('data-u'));
+        this.posePhaseSlider.value = String(pct);
+        callbacks.onPoseLabPhaseChange(pct / 100);
+      });
+    }
+    for (const btn of this.poseCamButtons) {
+      btn.addEventListener('click', () => {
+        const preset = btn.getAttribute('data-cam') as PoseLabCamPreset;
+        callbacks.onPoseLabCamPreset(preset);
+      });
+    }
+  }
+
+  public setPoseLabOpen(open: boolean): void {
+    this.poseLabPanel.classList.toggle('hidden', !open);
+    this.btnPoseLab.classList.toggle('highlight', open);
+    if (open) {
+      this.mocapPanel.classList.add('hidden');
+      this.btnMocap.classList.remove('highlight');
+    }
+  }
+
+  public setMocapPanelOpen(open: boolean): void {
+    this.mocapPanel.classList.toggle('hidden', !open);
+    this.btnMocap.classList.toggle('highlight', open);
+    if (open) {
+      this.poseLabPanel.classList.add('hidden');
+      this.btnPoseLab.classList.remove('highlight');
+    }
+  }
+
+  public setMocapRigStatus(text: string): void {
+    this.mocapRigStatus.textContent = text;
+  }
+
+  public setVideoTrackStatus(text: string, showCanvas = false): void {
+    this.videoTrackStatus.textContent = text;
+    this.videoTrackCanvas.classList.toggle('hidden', !showCanvas);
+  }
+
+  public setMocapClipOptions(clipNames: string[]): void {
+    this.selectMocapClip.innerHTML = '';
+    if (clipNames.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '（尚未匯入動畫片段）';
+      this.selectMocapClip.appendChild(opt);
+      return;
+    }
+    for (const name of clipNames) {
+      const opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = name;
+      this.selectMocapClip.appendChild(opt);
+    }
+  }
+
+  public setMocapBindingsList(bindings: MocapBinding[]): void {
+    if (bindings.length === 0) {
+      this.mocapBindingsList.textContent = '尚未綁定任何動捕片段（實戰預設使用內建生物力學動作）';
+      return;
+    }
+    this.mocapBindingsList.textContent = bindings
+      .map((b) => `${STROKE_LIBRARY[b.strokeId].label} ← ${b.clipName} (${Math.round(b.impactU * 100)}%)`)
+      .join(' ｜ ');
+  }
+
+  public setLocomotionBindingsList(bindings: LocomotionMocapBinding[]): void {
+    if (bindings.length === 0) {
+      this.locoBindingsList.textContent = '尚未綁定步法動捕片段（實戰預設使用內建 IK 步態＋速度脈衝）';
+      return;
+    }
+    this.locoBindingsList.textContent = bindings
+      .map((b) => `${b.slot} ← ${b.clipName}`)
+      .join(' ｜ ');
+  }
+
+  public setPoseLabState(stroke: PoseLabSelection, u: number, phaseLabel: string): void {
+    for (const btn of this.poseStrokeButtons) {
+      btn.classList.toggle('active', btn.getAttribute('data-stroke') === stroke);
+    }
+    const pct = Math.round(u * 100);
+    this.posePhaseSlider.value = String(pct);
+    this.posePhasePct.textContent = `${pct}%`;
+    this.posePhaseName.textContent = phaseLabel;
+  }
+
+  public setPoseLabPlaying(playing: boolean): void {
+    this.btnPoseLabPlay.textContent = playing ? '暫停播放' : '自動播動作';
+    this.btnPoseLabPlay.classList.toggle('highlight', playing);
+  }
+
+  public showToast(title: string, sub: string, kind: 'info' | 'in' | 'out' | 'tape' = 'info'): void {
+    this.toastTitleEl.textContent = title;
+    this.toastSubEl.textContent = sub;
+    this.toastEl.className = `toast ${kind}`;
+    this.toastTimer = 1.9;
+  }
+
+  public setActiveMode(mode: DrillMode): void {
+    for (const btn of this.modeButtons) {
+      btn.classList.toggle('active', btn.getAttribute('data-mode') === mode);
+    }
+    const isMatch = mode === 'ai';
+    this.btnMatchMode.classList.toggle('active', isMatch);
+    this.bwfScoreboard.classList.toggle('hidden', !isMatch);
+    this.labTelemetryPanel.classList.toggle('hidden', isMatch ? !this.showLabTelemetryInMatch : false);
+    if (!isMatch) {
+      this.servePrompt.classList.add('hidden');
+      this.matchModal.classList.add('hidden');
+    }
+  }
+
+  public updateScoreboard(snapshot: BwfScoreSnapshot, isMatchMode: boolean): void {
+    if (!isMatchMode) {
+      this.bwfScoreboard.classList.add('hidden');
+      this.servePrompt.classList.add('hidden');
+      this.matchModal.classList.add('hidden');
+      return;
+    }
+
+    this.bwfScoreboard.classList.remove('hidden');
+    this.bwfGameLabel.textContent = `第 ${snapshot.gameNumber} 局`;
+    this.bwfPtsP.textContent = String(snapshot.playerPoints);
+    this.bwfPtsO.textContent = String(snapshot.opponentPoints);
+    this.bwfGamesP.textContent = String(snapshot.playerGames);
+    this.bwfGamesO.textContent = String(snapshot.opponentGames);
+
+    this.bwfServeP.classList.toggle('hidden', snapshot.server !== 'player');
+    this.bwfServeO.classList.toggle('hidden', snapshot.server !== 'opponent');
+
+    // Past completed game score cells
+    this.bwfHistP.innerHTML = '';
+    this.bwfHistO.innerHTML = '';
+    for (const g of snapshot.completedGames) {
+      const cp = document.createElement('span');
+      cp.className = `bwf-hist-cell${g.player > g.opponent ? ' won' : ''}`;
+      cp.textContent = String(g.player);
+      this.bwfHistP.appendChild(cp);
+
+      const co = document.createElement('span');
+      co.className = `bwf-hist-cell${g.opponent > g.player ? ' won' : ''}`;
+      co.textContent = String(g.opponent);
+      this.bwfHistO.appendChild(co);
+    }
+
+    // Callout badge (GAME POINT / MATCH POINT / DEUCE / INTERVAL)
+    if (snapshot.callout) {
+      this.bwfCallout.textContent = snapshot.callout;
+      this.bwfCallout.className = 'bwf-callout';
+      if (snapshot.callout === 'MATCH POINT') this.bwfCallout.classList.add('match-point');
+      else if (snapshot.callout === 'DEUCE') this.bwfCallout.classList.add('deuce');
+    } else {
+      this.bwfCallout.className = 'bwf-callout hidden';
+    }
+
+    // Live rally shot counter
+    if (snapshot.phase === 'rally' && snapshot.rallyCount > 0) {
+      this.bwfRally.textContent = `${snapshot.rallyCount} 拍`;
+      this.bwfRally.classList.remove('hidden');
+    } else {
+      this.bwfRally.classList.add('hidden');
+    }
+
+    // Bottom-center service prompt pill
+    if (snapshot.phase === 'player_serve') {
+      const boxLabel = snapshot.serveBox === 'right' ? '右區' : '左區';
+      this.serveText.textContent = `我方發球（${boxLabel}）`;
+      this.servePrompt.className = 'serve-prompt';
+    } else if (snapshot.phase === 'opponent_serve') {
+      const boxLabel = snapshot.serveBox === 'right' ? '右區' : '左區';
+      this.serveText.textContent = `對手準備發球（${boxLabel}）`;
+      this.servePrompt.className = 'serve-prompt opp-serve';
+    } else {
+      this.servePrompt.className = 'serve-prompt hidden';
+    }
+
+    // Match result modal
+    if (snapshot.phase === 'match_over' && snapshot.winner) {
+      const won = snapshot.winner === 'player';
+      this.matchCard.classList.toggle('defeat', !won);
+      this.matchResultTitle.textContent = won ? '比賽勝利 · VICTORY' : '比賽結束 · DEFEAT';
+      this.matchResultSets.textContent =
+        snapshot.completedGames.map((g) => `${g.player}-${g.opponent}`).join('  ·  ') ||
+        `${snapshot.playerPoints}-${snapshot.opponentPoints}`;
+      this.mstatRallies.textContent = String(snapshot.stats.totalRallies);
+      this.mstatLongest.textContent = `${snapshot.stats.longestRally} 拍`;
+      this.mstatPeak.textContent = `${Math.round(snapshot.stats.peakSmashKmh)} km/h`;
+      this.mstatAces.textContent = String(snapshot.stats.playerAces);
+      this.matchModal.classList.remove('hidden');
+    } else {
+      this.matchModal.classList.add('hidden');
+    }
+  }
+
+  public setCameraLabel(mode: CameraMode): void {
+    this.btnCamera.textContent = `視角：${CAMERA_MODE_LABELS[mode]} (V)`;
+    this.btnCamera.classList.toggle('highlight', mode === 'biomechanics');
+  }
+
+  public setSlowMoLabel(scale: number): void {
+    this.btnSlowMo.textContent = `速度：${scale.toFixed(scale === 1 ? 1 : 2)}x (T)`;
+    this.btnSlowMo.classList.toggle('highlight', scale < 1);
+  }
+
+  public setPaused(paused: boolean, cameraMode: CameraMode): void {
+    this.btnPause.textContent = paused ? '繼續 (P)' : '暫停 (P)';
+    this.btnPause.classList.toggle('highlight', paused);
+    this.orbitHintEl.classList.toggle('hidden', !(paused && cameraMode === 'biomechanics'));
+  }
+
+  public setGripPreviewLabel(overrideLabel: string | null): void {
+    this.btnGrip.textContent = overrideLabel ? `鎖定：${overrideLabel} (G)` : '握拍預覽 (G)';
+    this.btnGrip.classList.toggle('highlight', Boolean(overrideLabel));
+  }
+
+  public setHelpersEnabled(enabled: boolean): void {
+    this.btnHelpers.classList.toggle('active', enabled);
+  }
+
+  public setReplayActive(active: boolean): void {
+    this.btnReplay.classList.toggle('highlight', active);
+    this.btnReplay.textContent = active ? '結束回放 (C)' : '精采回放 (C)';
+    this.replayBadgeEl.classList.toggle('hidden', !active);
+  }
+
+  public setTouchModeState(enabled: boolean): void {
+    this.btnTouchMode.classList.toggle('active', enabled);
+    this.btnTouchMode.textContent = enabled ? '觸控：開 📱' : '觸控搖桿';
+  }
+
+  public setAudioState(unlocked: boolean, muted: boolean, volume01: number): void {
+    this.sliderVolume.value = String(Math.round(volume01 * 100));
+    if (muted) {
+      this.btnAudio.textContent = '音效：靜音 🔇 (M)';
+      this.btnAudio.classList.remove('highlight', 'active');
+    } else if (!unlocked) {
+      this.btnAudio.textContent = '開啟音效 🔇 (M)';
+      this.btnAudio.classList.add('highlight');
+      this.btnAudio.classList.remove('active');
+    } else {
+      this.btnAudio.textContent = '音效：開啟 🔊 (M)';
+      this.btnAudio.classList.add('active');
+      this.btnAudio.classList.remove('highlight');
+    }
+  }
+
+  public updateTelemetry(
+    realDt: number,
+    gripInfo: GripInfo,
+    phaseLabel: string,
+    launchSpeedKmh: number,
+    liveSpeedKmh: number,
+    apexY: number,
+    rallyCount: number,
+    gpConnected: boolean,
+    gpName: string
+  ): void {
+    this.gripEl.textContent = gripInfo.label;
+    this.gripEl.className = `value grip-pill ${gripInfo.cssClass}`;
+    this.gripDescEl.textContent = gripInfo.description;
+    this.phaseEl.textContent = phaseLabel;
+
+    this.launchSpeedEl.textContent = `${Math.round(launchSpeedKmh)} km/h`;
+    this.liveSpeedEl.textContent = `${Math.round(liveSpeedKmh)} km/h`;
+    this.apexEl.textContent = `${apexY.toFixed(1)} m`;
+    this.rallyEl.textContent = `${rallyCount}`;
+
+    if (gpConnected) {
+      this.gamepadDotEl.className = 'dot online';
+      this.gamepadTextEl.textContent = `已連線手把：${gpName}`;
+    } else {
+      this.gamepadDotEl.className = 'dot offline';
+      this.gamepadTextEl.textContent = '未偵測到手把（支援 Xbox / PS / Switch Pro）';
+    }
+
+    if (this.toastTimer > 0) {
+      this.toastTimer -= realDt;
+      if (this.toastTimer <= 0) {
+        this.toastEl.classList.add('hidden');
+      }
+    }
+  }
+}

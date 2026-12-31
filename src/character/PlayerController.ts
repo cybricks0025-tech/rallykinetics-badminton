@@ -1,0 +1,1227 @@
+import { MathUtils, Scene, Vector3 } from 'three';
+import {
+  COURT,
+  PLAYER,
+  SHOT_PROFILES,
+  type ShotType,
+  TIMING_LABELS,
+  type TimingQuality,
+} from '../config/constants.ts';
+import { ShuttlePhysics } from '../physics/ShuttlePhysics.ts';
+import { solveShotVelocity } from '../physics/TrajectorySolver.ts';
+import { FootworkController, type FootworkPreviewKind } from './FootworkSystem.ts';
+import { DynamicPostureLayer } from './DynamicPosture.ts';
+import { GlbHumanoidRig } from './GlbHumanoidRig.ts';
+import { GripController, type GripInfo, type GripType } from './GripSystem.ts';
+import { HumanoidRig, type SkeletonPose } from './HumanoidRig.ts';
+import { PoseInertializer } from './PoseInertializer.ts';
+import {
+  createContactShadow,
+  type ContactShadowHandle,
+  type ICharacterRig,
+  type LegIKFrame,
+  type LocomotionMocapBinding,
+  type LocomotionSlot,
+  type MocapBinding,
+  type RecordedPoseClip,
+} from './RigAdapter.ts';
+import { sampleRecordedPoseClip } from './VideoPoseTracker.ts';
+import type { ServeBounds, ServeBox } from '../game/BwfRules.ts';
+import {
+  PREP_POSES,
+  READY_POSE,
+  SERVE_READY_POSE,
+  STROKE_IMPACT_OFFSETS,
+  STROKE_LIBRARY,
+  type StrokeId,
+  type StrokeSpec,
+  blendPoses,
+  blendUpperBody,
+  getStrokePhaseLabel,
+  sampleStrokePose,
+} from './StrokeKinematics.ts';
+
+export type ShotIntent = 'clear_lift' | 'smash_drive' | 'drop_net';
+
+export interface PlayerShotResult {
+  strokeLabel: string;
+  shotType: ShotType;
+  gripInfo: GripInfo;
+  speedKmh: number;
+  quality: TimingQuality;
+  qualityLabel: string;
+  netClearance: number;
+  contactPos: Vector3;
+  launchVel: Vector3;
+  isJump: boolean;
+}
+
+export class PlayerController {
+  public rig: ICharacterRig;
+  private readonly builtInRig: HumanoidRig;
+  public readonly grip = new GripController();
+  public readonly footwork = new FootworkController();
+  private readonly posture = new DynamicPostureLayer();
+  private readonly inertializer = new PoseInertializer();
+  private readonly contactShadow: ContactShadowHandle;
+  public readonly mocapBindings = new Map<StrokeId, MocapBinding>();
+  public readonly locomotionBindings = new Map<LocomotionSlot, LocomotionMocapBinding>();
+  public readonly videoClips = new Map<string, RecordedPoseClip>();
+  public readonly position = new Vector3(PLAYER.READY_HOME_X, 0, PLAYER.READY_HOME_Z);
+  public readonly velocity = new Vector3(0, 0, 0);
+
+  private activeStroke: StrokeSpec | null = null;
+  private strokeU = 0;
+  private activeStrokeDuration = 0.6;
+  private activeStrokeStartU = 0.2;
+  private readonly plannedImpactTarget = new Vector3();
+  private hasPlannedImpact = false;
+  private activeMocapDuration: number | null = null;
+  private activeMocapImpactU: number | null = null;
+  private activeVideoClip: RecordedPoseClip | null = null;
+  private lastLegIK: LegIKFrame | undefined = undefined;
+  private legIkBlend = 1.0;
+  private impactPending = false;
+  private whooshPending = false;
+  private pendingIntent: ShotIntent = 'clear_lift';
+  private pendingAim = new Vector3(0, 0, -5.2);
+  private pendingShotType: ShotType = 'clear';
+  private pendingQuality: TimingQuality = 'perfect';
+  private pendingIsJump = false;
+
+  // RallyKinetics state: intercept guidance, diving saves & off-balance recovery
+  private lastFootworkMode = 'idle';
+  private guideActive = false;
+  private readonly guideTarget = new Vector3();
+  private readonly diveSlideVel = new Vector3();
+  private isDiving = false;
+  private recoveryTimer = 0;
+  private serveBounds: ServeBounds | null = null;
+  private isServeReady = false;
+  private serveBlend = 0;
+
+  // Post-impact damped wrist/racket recoil spring
+  private recoilAngle = 0;
+  private recoilVel = 0;
+
+  private squeakCooldown = 0;
+  private currentPrepPose: SkeletonPose | null = null;
+  private prepBlend = 0;
+  private currentPose: SkeletonPose = READY_POSE;
+
+  private readonly onShotFired: (result: PlayerShotResult) => void;
+  private readonly onShoeSqueak: () => void;
+  private readonly onSwingWhoosh?: (shotType: ShotType) => void;
+
+  constructor(
+    scene: Scene,
+    onShotFired: (result: PlayerShotResult) => void,
+    onShoeSqueak: () => void,
+    onSwingWhoosh?: (shotType: ShotType) => void
+  ) {
+    this.builtInRig = new HumanoidRig(scene, false);
+    this.rig = this.builtInRig;
+    this.rig.root.position.copy(this.position);
+    this.contactShadow = createContactShadow(scene);
+    this.contactShadow.update(this.position.x, this.position.z, this.currentPose.hipOffsetY, true);
+    this.onShotFired = onShotFired;
+    this.onShoeSqueak = onShoeSqueak;
+    this.onSwingWhoosh = onSwingWhoosh;
+  }
+
+  public setRig(newRig: ICharacterRig): void {
+    if (this.rig === newRig) return;
+    if (this.rig !== this.builtInRig) {
+      this.rig.dispose();
+    } else {
+      this.builtInRig.setVisible(false);
+    }
+    this.rig = newRig;
+    this.rig.setVisible(true);
+    this.rig.root.position.copy(this.position);
+    if (this.rig instanceof GlbHumanoidRig) {
+      for (const b of this.locomotionBindings.values()) {
+        this.rig.bindLocomotionClip(b.slot, b.clipName, b.speedScale);
+      }
+    }
+    const gripState = this.grip.update(1.0, this.currentPose.fingerSqueeze);
+    this.rig.applyPose(this.currentPose, gripState, 0.016);
+  }
+
+  public restoreBuiltInRig(): void {
+    this.setRig(this.builtInRig);
+  }
+
+  public isUsingGlbRig(): boolean {
+    return this.rig instanceof GlbHumanoidRig;
+  }
+
+  public bindMocapClip(binding: MocapBinding): void {
+    this.mocapBindings.set(binding.strokeId, binding);
+  }
+
+  public clearMocapBindings(): void {
+    this.mocapBindings.clear();
+  }
+
+  public getMocapBindings(): MocapBinding[] {
+    return Array.from(this.mocapBindings.values());
+  }
+
+  public bindLocomotionClip(slot: LocomotionSlot, clipName: string, speedScale = 1.0): boolean {
+    if (this.rig instanceof GlbHumanoidRig) {
+      if (!this.rig.bindLocomotionClip(slot, clipName, speedScale)) return false;
+      this.locomotionBindings.set(slot, { slot, clipName, speedScale: Math.max(0.2, speedScale) });
+      return true;
+    }
+    return false;
+  }
+
+  public clearLocomotionBindings(): void {
+    this.locomotionBindings.clear();
+    if (this.rig instanceof GlbHumanoidRig) {
+      this.rig.clearLocomotionBindings();
+    }
+  }
+
+  public getLocomotionBindings(): LocomotionMocapBinding[] {
+    if (this.rig instanceof GlbHumanoidRig) {
+      return this.rig.getLocomotionBindings();
+    }
+    return Array.from(this.locomotionBindings.values());
+  }
+
+  public addVideoClip(clip: RecordedPoseClip): void {
+    this.videoClips.set(clip.name, clip);
+  }
+
+  public getVideoClipNames(): string[] {
+    return Array.from(this.videoClips.keys());
+  }
+
+  public getAllAvailableClipNames(): string[] {
+    const glbNames = this.rig instanceof GlbHumanoidRig ? this.rig.getClipNames() : [];
+    return [...this.getVideoClipNames(), ...glbNames];
+  }
+
+  public previewMocapClip(clipName: string, u01: number): boolean {
+    const vClip = this.videoClips.get(clipName);
+    if (vClip) {
+      this.activeStroke = null;
+      this.impactPending = false;
+      this.lastLegIK = undefined;
+      this.rig.resetLocomotionBlend?.();
+      this.currentPose = this.inertializer.snap(sampleRecordedPoseClip(vClip, u01));
+      const gripState = this.grip.update(1.0, this.currentPose.fingerSqueeze);
+      this.rig.root.position.copy(this.position);
+      this.rig.applyPose(this.currentPose, gripState, 0.016, undefined);
+      this.contactShadow.update(this.position.x, this.position.z, this.currentPose.hipOffsetY, true);
+      return true;
+    }
+    if (!(this.rig instanceof GlbHumanoidRig)) return false;
+    this.activeStroke = null;
+    this.impactPending = false;
+    return this.rig.sampleClipAt(clipName, u01);
+  }
+
+  public getCurrentPose(): SkeletonPose {
+    return this.currentPose;
+  }
+
+  public getLastLegIK(): LegIKFrame | undefined {
+    return this.lastLegIK;
+  }
+
+  public setDebugPose(strokeId: StrokeId | 'ready', u: number, gripOverride?: GripType): void {
+    this.activeStroke = null;
+    this.impactPending = false;
+    this.prepBlend = 0;
+    this.footwork.reset(this.position);
+    this.rig.resetLocomotionBlend?.();
+    if (strokeId === 'ready') {
+      const readyFw = this.footwork.samplePreview('split', 0.99, this.position);
+      this.currentPose = READY_POSE;
+      this.lastLegIK = readyFw.legIK;
+      this.grip.manualOverrideGrip = gripOverride ?? null;
+      this.grip.setTargetGrip(gripOverride ?? 'relaxed_ready');
+    } else {
+      const spec = STROKE_LIBRARY[strokeId];
+      this.currentPose = sampleStrokePose(spec, u);
+      this.lastLegIK = undefined;
+      const targetGrip = gripOverride ?? spec.grip;
+      this.grip.manualOverrideGrip = targetGrip;
+      this.grip.setTargetGrip(targetGrip);
+    }
+    this.currentPose = this.inertializer.snap(this.currentPose);
+    const gripState = this.grip.update(1.0, this.currentPose.fingerSqueeze);
+    this.rig.root.position.copy(this.position);
+    this.rig.applyPose(this.currentPose, gripState, 0.016, this.lastLegIK);
+    this.contactShadow.update(this.position.x, this.position.z, this.currentPose.hipOffsetY, true);
+  }
+
+  public setDebugFootwork(kind: FootworkPreviewKind, u: number): void {
+    this.activeStroke = null;
+    this.impactPending = false;
+    this.prepBlend = 0;
+    this.rig.resetLocomotionBlend?.();
+    const fw = this.footwork.samplePreview(kind, u, this.position);
+    this.currentPose = this.inertializer.snap(fw.pose);
+    this.lastLegIK = fw.legIK;
+    this.grip.manualOverrideGrip = null;
+    this.grip.setTargetGrip('relaxed_ready');
+    const gripState = this.grip.update(1.0, this.currentPose.fingerSqueeze);
+    this.rig.root.position.copy(this.position);
+    this.rig.applyPose(this.currentPose, gripState, 0.016, this.lastLegIK);
+    this.contactShadow.update(this.position.x, this.position.z, this.currentPose.hipOffsetY, true);
+  }
+
+  public triggerDebugDive(side: 'fh' | 'bh'): void {
+    const strokeId: StrokeId = side === 'fh' ? 'fh_dive_save' : 'bh_dive_save';
+    this.activeStroke = STROKE_LIBRARY[strokeId];
+    this.strokeU = 0;
+    this.impactPending = false;
+    this.whooshPending = true;
+    this.isDiving = true;
+    this.guideActive = false;
+    this.pendingShotType = 'lift';
+    this.pendingQuality = 'stretch';
+    this.pendingIsJump = false;
+    this.diveSlideVel.set(side === 'fh' ? 4.4 : -4.4, 0, -0.6);
+    this.inertializer.triggerTransition(0.10);
+    this.grip.setTargetGrip(this.activeStroke.grip);
+    this.onShoeSqueak();
+  }
+
+  public getReplayState(): {
+    pos: Vector3;
+    pose: SkeletonPose;
+    grip: GripType;
+    vel: Vector3;
+    mode: string;
+    isStroking: boolean;
+  } {
+    return {
+      pos: this.position,
+      pose: this.currentPose,
+      grip: this.grip.currentGrip,
+      vel: this.velocity,
+      mode: this.footwork.mode,
+      isStroking: Boolean(this.activeStroke),
+    };
+  }
+
+  public applyReplayFrame(
+    pos: Vector3,
+    pose: SkeletonPose,
+    gripType: GripType,
+    fingerSqueeze: number,
+    replayDt = 0.016,
+    mode = 'idle',
+    vel?: Vector3,
+    isStroking = false
+  ): void {
+    this.rig.root.position.copy(pos);
+    this.grip.setTargetGrip(gripType);
+    const gripState = this.grip.update(1.0, fingerSqueeze);
+    const vx = vel ? vel.x : 0;
+    const vz = vel ? vel.z : 0;
+    this.rig.updateLocomotion?.(mode, replayDt, isStroking, vx, vz, Math.hypot(vx, vz));
+    this.rig.applyPose(pose, gripState, replayDt, undefined);
+    this.contactShadow.update(pos.x, pos.z, pose.hipOffsetY, true);
+  }
+
+  public getPhaseLabel(): string {
+    if (this.activeStroke) {
+      return getStrokePhaseLabel(this.activeStroke, this.strokeU, false, false);
+    }
+    if (this.footwork.isSplitStepping() || this.footwork.isLunging()) {
+      return this.footwork.getModeLabel();
+    }
+    if (this.prepBlend > 0.45 && this.footwork.mode === 'idle') {
+      return '側身架拍預備 (Preparation)';
+    }
+    return this.footwork.getModeLabel();
+  }
+
+  /** Automatic split-step fired as opponent/feeder strikes the shuttle (no key required!) */
+  public triggerAutoSplitStep(targetX = 0): void {
+    if (this.activeStroke || this.footwork.isLunging()) return;
+    const biasX = MathUtils.clamp((targetX - this.position.x) * 0.5, -1, 1);
+    this.footwork.triggerAutoSplitStep(biasX);
+  }
+
+  /** Active burst lunge bound to Space / Gamepad LB/RB for wide saves & net drops */
+  public triggerBurstLunge(moveX = 0, moveZ = 0): void {
+    if (this.activeStroke) return;
+    let dx = moveX;
+    let dz = moveZ;
+    if (Math.hypot(dx, dz) < 0.15) {
+      dx = 0;
+      dz = -1; // default forward lunge toward net
+    } else {
+      const len = Math.hypot(dx, dz);
+      dx /= len;
+      dz /= len;
+    }
+    this.footwork.triggerBurstLunge(dx, dz);
+    this.velocity.x = dx * PLAYER.LUNGE_SPEED * 1.12;
+    this.velocity.z = dz * PLAYER.LUNGE_SPEED * 1.12;
+    if (this.squeakCooldown <= 0) {
+      this.onShoeSqueak();
+      this.squeakCooldown = 0.55;
+    }
+  }
+
+  public setServeBounds(bounds: ServeBounds | null): void {
+    this.serveBounds = bounds;
+  }
+
+  public setServeReady(active: boolean): void {
+    if (this.isServeReady === active) return;
+    this.isServeReady = active;
+    if (!active) {
+      this.serveBlend = 0;
+    } else {
+      this.grip.setTargetGrip('forehand_v');
+      this.inertializer.triggerTransition(0.14);
+    }
+  }
+
+  private triggerImpactRecoil(speedKmh: number): void {
+    const intensity = MathUtils.clamp(speedKmh / 160, 0.45, 2.2);
+    this.recoilVel = -intensity * 3.8;
+  }
+
+  public placeAt(x: number, z: number): void {
+    this.position.set(x, 0, z);
+    this.velocity.set(0, 0, 0);
+    this.activeStroke = null;
+    this.hasPlannedImpact = false;
+    this.impactPending = false;
+    this.whooshPending = false;
+    this.activeMocapDuration = null;
+    this.activeMocapImpactU = null;
+    this.activeVideoClip = null;
+    this.currentPrepPose = null;
+    this.prepBlend = 0;
+    this.guideActive = false;
+    this.isDiving = false;
+    this.diveSlideVel.set(0, 0, 0);
+    this.recoveryTimer = 0;
+    this.legIkBlend = 1.0;
+    this.lastFootworkMode = 'idle';
+    this.footwork.reset(this.position);
+    this.posture.reset();
+    this.currentPose = this.inertializer.snap(READY_POSE);
+    if (this.rig instanceof GlbHumanoidRig) {
+      this.rig.stopClip();
+    }
+    this.rig.resetLocomotionBlend?.();
+    this.grip.setTargetGrip('forehand_v');
+    this.rig.root.position.copy(this.position);
+    this.contactShadow.update(this.position.x, this.position.z, this.currentPose.hipOffsetY, true);
+  }
+
+  public executeServe(
+    intent: ShotIntent,
+    aimTarget: Vector3,
+    shuttle: ShuttlePhysics,
+    serveBox: ServeBox
+  ): PlayerShotResult {
+    // Legal diagonal opponent singles service box
+    const xMin = serveBox === 'right' ? -2.25 : 0.32;
+    const xMax = serveBox === 'right' ? -0.32 : 2.25;
+    const targetX = MathUtils.clamp(aimTarget.x, xMin, xMax);
+
+    let shotType: ShotType;
+    let targetZ: number;
+    let strokeId: StrokeId;
+    let label: string;
+
+    if (intent === 'drop_net') {
+      shotType = 'net';
+      targetZ = -2.42;
+      strokeId = 'fh_net';
+      label = '網前短球發球';
+    } else if (intent === 'smash_drive') {
+      shotType = 'drive';
+      targetZ = -5.35;
+      strokeId = 'fh_lift';
+      label = '平快偷襲發球';
+    } else {
+      shotType = 'lift';
+      targetZ = -6.05;
+      strokeId = 'fh_lift';
+      label = '高遠發球';
+    }
+
+    const spec = STROKE_LIBRARY[strokeId];
+    this.activeStroke = spec;
+    this.strokeU = Math.max(0.22, spec.impactU - 0.05);
+    this.activeStrokeStartU = this.strokeU;
+    this.activeStrokeDuration = spec.duration;
+    this.activeVideoClip = null;
+    this.activeMocapDuration = null;
+    this.activeMocapImpactU = null;
+    this.hasPlannedImpact = false;
+    this.impactPending = false;
+    this.whooshPending = true;
+    this.isDiving = false;
+    this.guideActive = false;
+    this.serveBounds = null;
+    this.isServeReady = false;
+    this.serveBlend = 0;
+    this.pendingShotType = shotType;
+    this.pendingQuality = 'perfect';
+    this.pendingIsJump = false;
+    this.inertializer.triggerTransition(0.08);
+    this.grip.setTargetGrip('forehand_v');
+
+    // Legal BWF underhand serve contact height (~0.88-1.12m, strictly <= 1.15m), anchored to server's left hand
+    const leftHand = this.rig.getLeftHandWorldPosition();
+    const origin = new Vector3(
+      MathUtils.clamp(leftHand.x, this.position.x - 0.55, this.position.x + 0.55),
+      MathUtils.clamp(leftHand.y, 0.88, 1.12),
+      Math.max(1.85, Math.min(this.position.z - 0.12, leftHand.z))
+    );
+    const aimVec = new Vector3(targetX, 0, targetZ);
+    const solved = solveShotVelocity(origin, aimVec, shotType, 'perfect', false);
+    shuttle.launch(origin, solved.velocity, 'player', shotType);
+    this.triggerImpactRecoil(solved.speedKmh);
+
+    const result: PlayerShotResult = {
+      strokeLabel: label,
+      shotType,
+      gripInfo: this.grip.getInfo(),
+      speedKmh: solved.speedKmh,
+      quality: 'perfect',
+      qualityLabel: `發球 · ${SHOT_PROFILES[shotType].label}`,
+      netClearance: solved.netClearance,
+      contactPos: origin.clone(),
+      launchVel: solved.velocity.clone(),
+      isJump: false,
+    };
+    this.onShotFired(result);
+    return result;
+  }
+
+  public resetHome(): void {
+    this.serveBounds = null;
+    this.isServeReady = false;
+    this.serveBlend = 0;
+    this.recoilAngle = 0;
+    this.recoilVel = 0;
+    this.position.set(PLAYER.READY_HOME_X, 0, PLAYER.READY_HOME_Z);
+    this.velocity.set(0, 0, 0);
+    this.activeStroke = null;
+    this.hasPlannedImpact = false;
+    this.impactPending = false;
+    this.whooshPending = false;
+    this.activeMocapDuration = null;
+    this.activeMocapImpactU = null;
+    this.activeVideoClip = null;
+    this.currentPrepPose = null;
+    this.prepBlend = 0;
+    this.guideActive = false;
+    this.isDiving = false;
+    this.diveSlideVel.set(0, 0, 0);
+    this.recoveryTimer = 0;
+    this.legIkBlend = 1.0;
+    this.lastFootworkMode = 'idle';
+    this.footwork.reset(this.position);
+    this.posture.reset();
+    this.currentPose = this.inertializer.snap(READY_POSE);
+    if (this.rig instanceof GlbHumanoidRig) {
+      this.rig.stopClip();
+    }
+    this.rig.resetLocomotionBlend?.();
+    this.grip.setTargetGrip('relaxed_ready');
+    this.rig.root.position.copy(this.position);
+    this.contactShadow.update(this.position.x, this.position.z, this.currentPose.hipOffsetY, true);
+  }
+
+  public tryRequestShot(
+    intent: ShotIntent,
+    aimTarget: Vector3,
+    shuttle: ShuttlePhysics
+  ): boolean {
+    if (this.activeStroke && this.impactPending) return false;
+    if (!shuttle.active || shuttle.lastHitter === 'player') {
+      // Allow shadow swing practice when no incoming ball!
+      this.startShadowSwing(intent, shuttle);
+      return false;
+    }
+
+    const predicted = shuttle.predictTrajectory(0.8);
+    // ShuttlePhysics.predictTrajectory samples every 2nd 1/120s step = exact 1/60s per point
+    const dtSample = 1 / 60;
+
+    // Search predicted shuttle points over [0..0.34s] strictly on player's reachable court side
+    let bestPoint = shuttle.position.clone();
+    let bestTime = 0.05;
+    let bestDist = Math.hypot(shuttle.position.x - this.position.x, shuttle.position.z - this.position.z);
+    let bestScore = Infinity;
+    let foundIntercept = false;
+
+    const maxIdx = Math.min(predicted.points.length - 1, 20);
+    for (let i = 0; i <= maxIdx; i++) {
+      const pt = predicted.points[i];
+      const t = i * dtSample;
+      // Strict physical reach: on player's side (z >= 0.30) and within true racket overhead height (<= 2.74m)
+      if (pt.z < 0.30 || pt.y < 0.28 || pt.y > 2.74) continue;
+      const d = Math.hypot(pt.x - this.position.x, pt.z - this.position.z);
+      // Prefer comfortable anticipation window [0.08..0.24s] and higher contact point
+      const timePenalty = t < 0.06 ? 0.20 : t > 0.26 ? (t - 0.26) * 1.6 : 0;
+      const heightBonus = pt.y >= 1.92 ? -0.14 : 0;
+      const score = d + timePenalty + heightBonus;
+      if (score < bestScore) {
+        bestScore = score;
+        bestPoint = pt.clone();
+        bestTime = Math.max(0.03, t);
+        bestDist = d;
+        foundIntercept = true;
+      }
+    }
+
+    const dx = bestPoint.x - this.position.x;
+    const dz = bestPoint.z - this.position.z;
+    const distXZ = Math.hypot(dx, dz);
+
+    // Case 1: Full-Stretch Diving Save only after shuttle crosses the net and is genuinely wide/low beyond normal reach
+    if (
+      foundIntercept &&
+      shuttle.position.z >= 0.05 &&
+      distXZ > PLAYER.REACH_RADIUS + 0.22 &&
+      distXZ <= 2.65 &&
+      Math.abs(dx) > 1.25 &&
+      bestPoint.z >= 0.35 &&
+      bestPoint.y <= 1.25 &&
+      bestTime <= 0.34
+    ) {
+      const diveRight = dx >= 0;
+      const strokeId: StrokeId = diveRight ? 'fh_dive_save' : 'bh_dive_save';
+      const spec = STROKE_LIBRARY[strokeId];
+      this.activeStroke = spec;
+      this.activeVideoClip = null;
+      this.activeMocapDuration = null;
+      this.activeMocapImpactU = null;
+      this.strokeU = 0;
+      this.activeStrokeStartU = 0;
+      const idealDur = bestTime / Math.max(0.08, spec.impactU);
+      this.activeStrokeDuration = MathUtils.clamp(idealDur, spec.duration * 0.65, spec.duration * 1.25);
+      this.plannedImpactTarget.copy(bestPoint);
+      this.hasPlannedImpact = true;
+      this.impactPending = true;
+      this.whooshPending = true;
+      this.isDiving = true;
+      this.guideActive = false;
+      this.pendingIntent = 'clear_lift';
+      this.pendingShotType = 'lift';
+      this.pendingQuality = 'stretch';
+      this.pendingIsJump = false;
+
+      const invLen = 1 / Math.max(0.01, distXZ);
+      const speed = Math.min(5.8, distXZ * 2.55);
+      this.diveSlideVel.set(dx * invLen * speed, 0, dz * invLen * speed);
+
+      const clampedX = MathUtils.clamp(aimTarget.x, -COURT.HALF_SINGLES_WIDTH + 0.35, COURT.HALF_SINGLES_WIDTH - 0.35);
+      this.pendingAim.set(clampedX * 0.65, 0, -5.65);
+
+      this.inertializer.triggerTransition(0.10);
+      this.grip.setTargetGrip(spec.grip);
+      this.onShoeSqueak();
+      return true;
+    }
+
+    // Case 2: Normal / Last-Step Guided Reach
+    if (!foundIntercept || bestDist > PLAYER.REACH_RADIUS + 0.65) {
+      return false;
+    }
+
+    // Evaluate timing & contact quality
+    let quality: TimingQuality = 'perfect';
+    if (distXZ > PLAYER.REACH_RADIUS + 0.15 || bestPoint.y < 0.45) {
+      quality = 'stretch';
+    } else if (bestPoint.z < this.position.z - 0.72) {
+      quality = 'early';
+    } else if (bestPoint.z > this.position.z + 0.36) {
+      quality = 'late';
+    }
+
+    const isBackhand = dx < -0.22;
+    const heightY = bestPoint.y;
+    const nearNet = this.position.z < 2.25 || bestPoint.z < 2.15;
+
+    // Pick authentic stroke & shot type from context
+    let strokeId: StrokeId;
+    let shotType: ShotType;
+    let isJump = false;
+
+    if (heightY >= 1.92) {
+      // Overhead zone
+      if (isBackhand) {
+        if (intent === 'drop_net') {
+          strokeId = 'bh_drop';
+          shotType = 'drop';
+        } else {
+          strokeId = 'bh_clear';
+          shotType = 'clear';
+        }
+      } else if (intent === 'smash_drive') {
+        shotType = 'smash';
+        isJump = heightY >= 2.05 && this.position.z < 6.2 && (quality === 'perfect' || quality === 'early');
+        strokeId = isJump ? 'fh_jump_smash' : 'fh_smash';
+      } else if (intent === 'drop_net') {
+        strokeId = 'fh_drop';
+        shotType = 'drop';
+      } else {
+        strokeId = 'fh_clear';
+        shotType = 'clear';
+      }
+    } else if (nearNet && heightY <= 1.72) {
+      // Forecourt net zone → deep right-leg lunge
+      if (intent === 'clear_lift') {
+        strokeId = isBackhand ? 'bh_lift' : 'fh_lift';
+        shotType = 'lift';
+      } else if (intent === 'smash_drive' && heightY > 1.38) {
+        strokeId = isBackhand ? 'bh_drive' : 'fh_drive';
+        shotType = 'drive';
+      } else {
+        strokeId = isBackhand ? 'bh_net' : 'fh_net';
+        shotType = 'net';
+      }
+    } else {
+      // Mid-height drive / defense zone
+      if (intent === 'smash_drive') {
+        strokeId = isBackhand ? 'bh_drive' : 'fh_drive';
+        shotType = 'drive';
+      } else if (intent === 'drop_net') {
+        strokeId = isBackhand ? 'bh_net' : 'fh_net';
+        shotType = heightY < 1.35 ? 'net' : 'drop';
+      } else {
+        strokeId = isBackhand ? 'bh_lift' : 'fh_lift';
+        shotType = 'lift';
+      }
+    }
+
+    const spec = STROKE_LIBRARY[strokeId];
+    // Reject premature swings when the shuttle is still too far away in time for a natural swing tempo!
+    const baseStartU = strokeId === 'fh_jump_smash' ? 0.14 : Math.max(0.18, spec.prepU);
+    const maxSwingLeadTime = (spec.impactU - baseStartU) * spec.duration * 1.28;
+    if (bestTime > maxSwingLeadTime) {
+      return false;
+    }
+    this.activeStroke = spec;
+    this.isDiving = false;
+
+    // Exact Stroke-Offset Root Alignment (slides feet so sweet-spot meets bestPoint!)
+    const off = STROKE_IMPACT_OFFSETS[strokeId];
+    const pocketX = bestPoint.x - off.x;
+    const pocketZ = bestPoint.z - off.z;
+    let gx = pocketX - this.position.x;
+    let gz = pocketZ - this.position.z;
+    const gLen = Math.hypot(gx, gz);
+    if (gLen > 0.88) {
+      const s = 0.88 / gLen;
+      gx *= s;
+      gz *= s;
+    }
+    this.guideActive = gLen > 0.03;
+    this.guideTarget.set(
+      MathUtils.clamp(this.position.x + gx, -PLAYER.BOUNDS_X, PLAYER.BOUNDS_X),
+      0,
+      MathUtils.clamp(this.position.z + gz, PLAYER.BOUNDS_Z_MIN, PLAYER.BOUNDS_Z_MAX)
+    );
+
+    // Check if user bound either a Video-tracked clip OR a .glb mocap clip to this stroke
+    const binding = this.mocapBindings.get(strokeId);
+    const vClip = binding ? this.videoClips.get(binding.clipName) : undefined;
+    if (binding && vClip) {
+      this.activeVideoClip = vClip;
+      this.activeMocapDuration = Math.min(1.4, Math.max(0.38, vClip.duration / Math.max(0.2, binding.speedScale)));
+      this.activeMocapImpactU = binding.impactU;
+      this.strokeU = 0;
+      this.activeStrokeStartU = 0;
+      this.activeStrokeDuration = this.activeMocapDuration;
+    } else if (binding && this.rig instanceof GlbHumanoidRig) {
+      this.activeVideoClip = null;
+      const dur = this.rig.playClip(binding.clipName, binding.speedScale);
+      this.activeMocapDuration = dur;
+      this.activeMocapImpactU = binding.impactU;
+      this.strokeU = 0;
+      this.activeStrokeStartU = 0;
+      this.activeStrokeDuration = dur ?? spec.duration;
+    } else {
+      this.activeVideoClip = null;
+      this.activeMocapDuration = null;
+      this.activeMocapImpactU = null;
+      // Time-sync swing startU & duration so impactU arrives right on shuttle intercept!
+      let startU = strokeId === 'fh_jump_smash' ? 0.14 : Math.max(0.18, spec.prepU);
+      if (bestTime < 0.20) {
+        startU = Math.max(startU, Math.min(spec.impactU - 0.09, spec.impactU - bestTime / (spec.duration * 0.68)));
+      }
+      this.activeStrokeStartU = startU;
+      const idealDur = bestTime / Math.max(0.07, spec.impactU - startU);
+      this.activeStrokeDuration = MathUtils.clamp(idealDur, spec.duration * 0.56, spec.duration * 1.38);
+      this.strokeU = startU;
+
+      // Re-index predicted trajectory at the exact scheduled impact time so racket meets the real shuttle!
+      const actualImpactDelay = (spec.impactU - startU) * this.activeStrokeDuration;
+      const exactIdx = Math.min(
+        predicted.points.length - 1,
+        Math.max(0, Math.round(actualImpactDelay / dtSample))
+      );
+      const exactPt = predicted.points[exactIdx];
+      if (exactPt && exactPt.z >= 0.28 && exactPt.y >= 0.28 && exactPt.y <= 2.76) {
+        bestPoint = exactPt.clone();
+        const exPocketX = bestPoint.x - off.x;
+        const exPocketZ = bestPoint.z - off.z;
+        let egx = exPocketX - this.position.x;
+        let egz = exPocketZ - this.position.z;
+        const egLen = Math.hypot(egx, egz);
+        if (egLen > 0.88) {
+          const s = 0.88 / egLen;
+          egx *= s;
+          egz *= s;
+        }
+        this.guideActive = egLen > 0.03;
+        this.guideTarget.set(
+          MathUtils.clamp(this.position.x + egx, -PLAYER.BOUNDS_X, PLAYER.BOUNDS_X),
+          0,
+          MathUtils.clamp(this.position.z + egz, PLAYER.BOUNDS_Z_MIN, PLAYER.BOUNDS_Z_MAX)
+        );
+      }
+    }
+    this.plannedImpactTarget.copy(bestPoint);
+    this.hasPlannedImpact = true;
+    this.impactPending = true;
+    this.whooshPending = true;
+    this.pendingIntent = intent;
+    this.pendingShotType = shotType;
+    this.pendingQuality = quality;
+    this.pendingIsJump = isJump;
+    this.inertializer.triggerTransition(0.09);
+
+    // Shape aim target intelligently within opponent's singles court
+    const clampedX = MathUtils.clamp(aimTarget.x, -COURT.HALF_SINGLES_WIDTH + 0.35, COURT.HALF_SINGLES_WIDTH - 0.35);
+    let targetZ = aimTarget.z;
+    if (shotType === 'clear' || shotType === 'lift') {
+      targetZ = MathUtils.clamp(aimTarget.z < -4.2 ? aimTarget.z : -5.85, -6.35, -5.05);
+    } else if (shotType === 'smash') {
+      targetZ = MathUtils.clamp(aimTarget.z, -5.2, -2.1);
+    } else if (shotType === 'drop') {
+      targetZ = MathUtils.clamp(aimTarget.z > -3.0 ? aimTarget.z : -2.1, -2.9, -1.25);
+    } else if (shotType === 'net') {
+      targetZ = MathUtils.clamp(aimTarget.z > -1.4 ? aimTarget.z : -0.82, -1.35, -0.58);
+    } else {
+      targetZ = MathUtils.clamp(aimTarget.z, -5.5, -2.8);
+    }
+    this.pendingAim.set(clampedX, 0, targetZ);
+
+    // Switch grip immediately for crisp biomechanical feedback
+    this.grip.setTargetGrip(nearNet && heightY > 1.56 && intent === 'smash_drive' ? 'panhandle_kill' : spec.grip);
+    return true;
+  }
+
+  private startShadowSwing(intent: ShotIntent, _shuttle: ShuttlePhysics): void {
+    const strokeId: StrokeId =
+      intent === 'smash_drive'
+        ? this.grip.currentGrip === 'backhand_thumb'
+          ? 'bh_drive'
+          : 'fh_smash'
+        : intent === 'drop_net'
+          ? this.grip.currentGrip === 'backhand_thumb'
+            ? 'bh_net'
+            : 'fh_net'
+          : this.grip.currentGrip === 'backhand_thumb'
+            ? 'bh_clear'
+            : 'fh_clear';
+    this.activeStroke = STROKE_LIBRARY[strokeId];
+    this.strokeU = 0.0;
+    this.activeStrokeStartU = 0.0;
+    this.activeStrokeDuration = this.activeStroke.duration;
+    this.hasPlannedImpact = false;
+    this.impactPending = false;
+    this.whooshPending = true;
+    this.isDiving = false;
+    this.guideActive = false;
+    this.inertializer.triggerTransition(0.10);
+    this.pendingShotType =
+      intent === 'smash_drive'
+        ? this.grip.currentGrip === 'backhand_thumb'
+          ? 'drive'
+          : 'smash'
+        : intent === 'drop_net'
+          ? 'net'
+          : 'clear';
+    this.grip.setTargetGrip(this.activeStroke.grip);
+  }
+
+  public update(
+    dt: number,
+    moveX: number,
+    moveZ: number,
+    shuttle: ShuttlePhysics
+  ): void {
+    this.squeakCooldown = Math.max(0, this.squeakCooldown - dt);
+    this.recoveryTimer = Math.max(0, this.recoveryTimer - dt);
+
+    // Movement with realistic acceleration & auto split-step SSC first-step boost
+    const inputLen = Math.hypot(moveX, moveZ);
+    const normX = inputLen > 1 ? moveX / inputLen : moveX;
+    const normZ = inputLen > 1 ? moveZ / inputLen : moveZ;
+
+    const recoveryFactor = this.recoveryTimer > 0 ? MathUtils.lerp(1.0, 0.68, this.recoveryTimer / 0.24) : 1.0;
+    const maxSpeed =
+      (this.footwork.hasSplitBoost() || this.footwork.isLunging()
+        ? PLAYER.LUNGE_SPEED
+        : PLAYER.BASE_SPEED) *
+      (this.activeStroke ? 0.55 : 1.0) *
+      recoveryFactor;
+    const pulse =
+      inputLen > 0.05 && !this.activeStroke && !this.footwork.isLunging()
+        ? this.footwork.getSpeedPulseMultiplier()
+        : 1.0;
+    const targetVx = normX * maxSpeed * pulse;
+    const targetVz = normZ * maxSpeed * pulse;
+
+    const prevVx = this.velocity.x;
+    const prevVz = this.velocity.z;
+    const accelRate = this.footwork.isLunging()
+      ? 6.5 // carry burst lunge momentum briefly into braking plant
+      : inputLen > 0.05
+        ? PLAYER.ACCEL
+        : PLAYER.DECEL;
+    this.velocity.x = MathUtils.lerp(this.velocity.x, targetVx, Math.min(1, accelRate * dt));
+    this.velocity.z = MathUtils.lerp(this.velocity.z, targetVz, Math.min(1, accelRate * dt));
+
+    // Shoe squeak on sudden direction reversal (authentic court feel!)
+    if (
+      this.squeakCooldown <= 0 &&
+      Math.hypot(prevVx - this.velocity.x, prevVz - this.velocity.z) > 3.6 &&
+      Math.hypot(prevVx, prevVz) > 2.2
+    ) {
+      this.onShoeSqueak();
+      this.squeakCooldown = 0.85;
+    }
+
+    if (this.isDiving && this.activeStroke) {
+      if (this.strokeU >= 0.44) {
+        this.diveSlideVel.multiplyScalar(Math.exp(-7.5 * dt));
+      }
+      this.position.x = MathUtils.clamp(this.position.x + this.diveSlideVel.x * dt, -PLAYER.BOUNDS_X, PLAYER.BOUNDS_X);
+      this.position.z = MathUtils.clamp(this.position.z + this.diveSlideVel.z * dt, PLAYER.BOUNDS_Z_MIN, PLAYER.BOUNDS_Z_MAX);
+      this.velocity.copy(this.diveSlideVel);
+    } else if (this.guideActive && this.activeStroke && this.impactPending) {
+      const gx = this.guideTarget.x - this.position.x;
+      const gz = this.guideTarget.z - this.position.z;
+      const gDist = Math.hypot(gx, gz);
+      if (gDist < 0.04) {
+        this.guideActive = false;
+      } else {
+        const step = Math.min(gDist, 7.2 * dt);
+        this.position.x = MathUtils.clamp(this.position.x + (gx / gDist) * step, -PLAYER.BOUNDS_X, PLAYER.BOUNDS_X);
+        this.position.z = MathUtils.clamp(this.position.z + (gz / gDist) * step, PLAYER.BOUNDS_Z_MIN, PLAYER.BOUNDS_Z_MAX);
+      }
+    } else {
+      const minX = this.serveBounds ? this.serveBounds.minX : -PLAYER.BOUNDS_X;
+      const maxX = this.serveBounds ? this.serveBounds.maxX : PLAYER.BOUNDS_X;
+      const minZ = this.serveBounds ? this.serveBounds.minZ : PLAYER.BOUNDS_Z_MIN;
+      const maxZ = this.serveBounds ? this.serveBounds.maxZ : PLAYER.BOUNDS_Z_MAX;
+      const nextX = this.position.x + this.velocity.x * dt;
+      const nextZ = this.position.z + this.velocity.z * dt;
+      if (nextX >= maxX) {
+        this.position.x = maxX;
+        if (this.velocity.x > 0) this.velocity.x = 0;
+      } else if (nextX <= minX) {
+        this.position.x = minX;
+        if (this.velocity.x < 0) this.velocity.x = 0;
+      } else {
+        this.position.x = nextX;
+      }
+      if (nextZ >= maxZ) {
+        this.position.z = maxZ;
+        if (this.velocity.z > 0) this.velocity.z = 0;
+      } else if (nextZ <= minZ) {
+        this.position.z = minZ;
+        if (this.velocity.z < 0) this.velocity.z = 0;
+      } else {
+        this.position.z = nextZ;
+      }
+    }
+
+    // Auto-preparation & intelligent grip switching when shuttle approaches player
+    let desiredPrep: SkeletonPose | null = null;
+    if (!this.activeStroke && !this.grip.manualOverrideGrip) {
+      if (shuttle.active && shuttle.velocity.z > 0.25 && shuttle.lastHitter !== 'player') {
+        const pred = shuttle.predictTrajectory(2.0);
+        const targetPos = pred.landingPos;
+        const sideDx = targetPos.x - this.position.x;
+        const isBH = sideDx < -0.25;
+        let autoGrip: GripType = isBH ? 'backhand_thumb' : 'forehand_v';
+
+        if (targetPos.z < 2.25) {
+          desiredPrep = isBH ? PREP_POSES.bh_net : PREP_POSES.fh_net;
+        } else if (shuttle.position.y > 1.95 || pred.points.some((p) => p.y > 2.6)) {
+          desiredPrep = isBH ? PREP_POSES.bh_overhead : PREP_POSES.fh_overhead;
+        } else {
+          desiredPrep = isBH ? PREP_POSES.bh_drive : PREP_POSES.fh_drive;
+        }
+        this.grip.setTargetGrip(autoGrip);
+      } else {
+        this.grip.setTargetGrip('relaxed_ready');
+      }
+    }
+
+    if (desiredPrep) {
+      this.currentPrepPose = desiredPrep;
+      this.prepBlend = Math.min(1, this.prepBlend + dt * 5.2);
+    } else {
+      this.prepBlend = Math.max(0, this.prepBlend - dt * 4.5);
+    }
+
+    // Compute authentic world-space foot-locking IK badminton footwork!
+    const fwOut = this.footwork.update(
+      dt,
+      this.position,
+      this.velocity.x,
+      this.velocity.z,
+      inputLen > 0.08,
+      1
+    );
+    const locoPose: SkeletonPose = fwOut.pose;
+    if (this.footwork.mode !== this.lastFootworkMode) {
+      this.lastFootworkMode = this.footwork.mode;
+      if (!this.activeStroke) {
+        this.inertializer.triggerTransition(0.15);
+      }
+    }
+
+    // Advance active stroke & fire shuttle physics right at impactU (or mocap/video binding impactU)!
+    let targetPose: SkeletonPose;
+    if (this.activeStroke) {
+      this.serveBlend = 0;
+      const spec = this.activeStroke;
+      const clipDuration = this.activeMocapDuration ?? this.activeStrokeDuration;
+      const impactTarget = this.activeMocapImpactU ?? spec.impactU;
+      this.strokeU += dt / Math.max(0.12, clipDuration);
+
+      if (this.whooshPending && this.strokeU >= Math.max(0.20, impactTarget - 0.14)) {
+        this.whooshPending = false;
+        this.onSwingWhoosh?.(this.pendingShotType);
+      }
+
+      if (this.strokeU >= 1.0) {
+        this.inertializer.triggerTransition(this.isDiving ? 0.28 : 0.22);
+        if (this.isDiving || this.pendingQuality === 'stretch' || this.pendingIsJump) {
+          this.recoveryTimer = 0.24;
+        }
+        this.isDiving = false;
+        this.guideActive = false;
+        this.hasPlannedImpact = false;
+        this.activeStroke = null;
+        this.activeVideoClip = null;
+        this.activeMocapDuration = null;
+        this.activeMocapImpactU = null;
+        this.strokeU = 0;
+        this.legIkBlend = Math.min(1, this.legIkBlend + dt / 0.18);
+        targetPose = locoPose;
+      } else if (this.activeVideoClip) {
+        targetPose = sampleRecordedPoseClip(this.activeVideoClip, this.strokeU);
+        this.legIkBlend = 0;
+      } else {
+        targetPose = sampleStrokePose(spec, this.strokeU);
+        // Smoothly fade ground foot-lock out during stroke & keep foot targets tracking beneath player
+        this.legIkBlend = Math.max(0, this.legIkBlend - dt / 0.09);
+        this.footwork.syncFeetNear(this.position, 1, dt);
+      }
+    } else if (this.isServeReady) {
+      this.serveBlend = Math.min(1, this.serveBlend + dt * 7.5);
+      this.grip.setTargetGrip('forehand_v');
+      if (inputLen < 0.08) {
+        this.legIkBlend = Math.min(1, this.legIkBlend + dt / 0.18);
+        targetPose = blendPoses(locoPose, SERVE_READY_POSE, this.serveBlend);
+      } else {
+        this.legIkBlend = Math.min(1, this.legIkBlend + dt / 0.18);
+        targetPose = blendUpperBody(locoPose, SERVE_READY_POSE, this.serveBlend * 0.92);
+      }
+    } else if (this.currentPrepPose && this.prepBlend > 0.01) {
+      this.serveBlend = 0;
+      this.legIkBlend = Math.min(1, this.legIkBlend + dt / 0.18);
+      targetPose = blendUpperBody(locoPose, this.currentPrepPose, this.prepBlend);
+    } else {
+      this.serveBlend = 0;
+      this.legIkBlend = Math.min(1, this.legIkBlend + dt / 0.18);
+      targetPose = locoPose;
+    }
+
+    const activeLegIK: LegIKFrame | undefined =
+      this.legIkBlend > 0.01 ? { ...fwOut.legIK, weight: this.legIkBlend } : undefined;
+
+    // Integrate post-impact damped wrist/racket recoil spring
+    const kRec = 420;
+    const cRec = 2 * Math.sqrt(kRec) * 0.62;
+    const recDt = Math.min(dt, 1 / 60);
+    this.recoilVel += (-kRec * this.recoilAngle - cRec * this.recoilVel) * recDt;
+    this.recoilAngle = MathUtils.clamp(this.recoilAngle + this.recoilVel * recDt, -0.22, 0.14);
+    if (Math.abs(this.recoilAngle) > 1e-4) {
+      targetPose = {
+        ...targetPose,
+        rWristRot: [
+          targetPose.rWristRot[0] + this.recoilAngle,
+          targetPose.rWristRot[1],
+          targetPose.rWristRot[2],
+        ],
+      };
+    }
+
+    if (!this.activeVideoClip && !this.isDiving) {
+      targetPose = this.posture.apply(targetPose, {
+        dt,
+        playerPos: this.position,
+        velocity: this.velocity,
+        isStroking: Boolean(this.activeStroke),
+        shuttlePos: this.isServeReady ? null : shuttle.active ? shuttle.position : null,
+        isServeReady: this.isServeReady,
+      });
+    }
+
+    // C1-continuous Pose Inertialization (zero velocity pops between run/lunge/smash/dive/recover!)
+    const omega = this.activeStroke ? 34 : 18;
+    this.currentPose = this.inertializer.update(targetPose, dt, omega);
+    this.lastLegIK = activeLegIK;
+
+    const gripState = this.grip.update(dt, this.currentPose.fingerSqueeze);
+    const speed = Math.hypot(this.velocity.x, this.velocity.z);
+    this.rig.root.position.copy(this.position);
+    this.rig.updateLocomotion?.(
+      this.footwork.mode,
+      dt,
+      Boolean(this.activeStroke),
+      this.velocity.x,
+      this.velocity.z,
+      speed
+    );
+    this.rig.applyPose(this.currentPose, gripState, dt, activeLegIK);
+
+    // Live 3D contact-point arm-aim convergence BEFORE impact so racket head truly meets the shuttle!
+    if (this.activeStroke && this.hasPlannedImpact && !this.activeVideoClip && !this.isDiving) {
+      const impactTarget = this.activeMocapImpactU ?? this.activeStroke.impactU;
+      let aimW = 0;
+      if (this.strokeU <= impactTarget) {
+        const span = Math.max(0.04, impactTarget - this.activeStrokeStartU);
+        const t = MathUtils.clamp((this.strokeU - this.activeStrokeStartU) / span, 0, 1);
+        aimW = t * t * (3 - 2 * t);
+      } else {
+        const t = MathUtils.clamp((this.strokeU - impactTarget) / 0.14, 0, 1);
+        aimW = 1 - t * t * (3 - 2 * t);
+      }
+      if (aimW > 0.02) {
+        const liveTarget = this.impactPending && shuttle.active
+          ? this.plannedImpactTarget.clone().lerp(shuttle.position, aimW)
+          : this.plannedImpactTarget.clone();
+        const aimedPose: SkeletonPose = {
+          ...this.currentPose,
+          hipsRot: [...this.currentPose.hipsRot],
+          spineRot: [...this.currentPose.spineRot],
+          chestRot: [...this.currentPose.chestRot],
+          rShoulderRot: [...this.currentPose.rShoulderRot],
+          rWristRot: [...this.currentPose.rWristRot],
+        };
+        for (let iter = 0; iter < 2; iter++) {
+          const headPos = this.rig.getRacketHeadWorldPosition();
+          const err = liveTarget.clone().sub(headPos);
+          const errLen = err.length();
+          if (errLen <= 0.02 || errLen > 1.25) break;
+
+          // True 3D right shoulder pivot from the rig (handles side-on & backhand yaw cleanly)
+          const shoulderWorld = this.rig.getRightShoulderWorldPosition();
+          const rVec = headPos.clone().sub(shoulderWorld);
+          const rLen = Math.max(0.35, rVec.length());
+          const rLenSq = Math.max(0.20, rVec.lengthSq());
+          const deltaOmega = rVec.clone().cross(err).multiplyScalar(1 / rLenSq);
+
+          const scale = aimW * 0.62;
+          const dPitch = MathUtils.clamp(deltaOmega.x * scale, -0.30, 0.30);
+          const dYaw = MathUtils.clamp(deltaOmega.y * scale, -0.24, 0.24);
+          const dRoll = MathUtils.clamp(deltaOmega.z * scale, -0.30, 0.30);
+
+          // Share subtle radial reach correction across elbow flexion
+          const radialErr = err.dot(rVec) / rLen;
+          const dElbow = MathUtils.clamp(-radialErr * 0.45 * aimW, -0.16, 0.16);
+
+          aimedPose.rShoulderRot[0] += dPitch * 0.78;
+          aimedPose.rShoulderRot[1] += dYaw * 0.78;
+          aimedPose.rShoulderRot[2] += dRoll * 0.78;
+          aimedPose.rElbowFlex = MathUtils.clamp(aimedPose.rElbowFlex + dElbow, 0.08, 2.15);
+          aimedPose.rWristRot[0] += MathUtils.clamp(dPitch * 0.26, -0.14, 0.14);
+          aimedPose.rWristRot[2] += MathUtils.clamp(dRoll * 0.26, -0.14, 0.14);
+          aimedPose.spineRot[0] += dPitch * 0.16;
+          aimedPose.spineRot[1] += dYaw * 0.18;
+          aimedPose.chestRot[1] += dYaw * 0.12;
+          aimedPose.hipOffsetY += MathUtils.clamp(err.y * 0.34 * aimW, -0.14, 0.14);
+          aimedPose.hipOffsetX += MathUtils.clamp(err.x * 0.24 * aimW, -0.12, 0.12);
+
+          this.rig.applyPose(aimedPose, gripState, 0, activeLegIK);
+        }
+        this.currentPose = aimedPose;
+      }
+    }
+
+    // Fire shuttle impact AFTER pose + arm-aim update so contactPos === live racketHeadWorldPos!
+    if (this.activeStroke && this.impactPending) {
+      const impactTarget = this.activeMocapImpactU ?? this.activeStroke.impactU;
+      if (this.strokeU >= impactTarget) {
+        this.impactPending = false;
+        this.guideActive = false;
+        this.fireShuttleAtImpact(shuttle, this.activeStroke);
+      }
+    }
+
+    this.contactShadow.update(this.position.x, this.position.z, this.currentPose.hipOffsetY, true);
+  }
+
+  private fireShuttleAtImpact(shuttle: ShuttlePhysics, spec: StrokeSpec): void {
+    // Anchor contact strictly within 0.14m of the racket head sweet spot (zero mid-air teleports!)
+    const headPos = this.rig.getRacketHeadWorldPosition();
+    this.plannedImpactTarget.copy(headPos);
+    const contactPos = shuttle.active
+      ? shuttle.position.clone().lerp(headPos, 0.55)
+      : headPos.clone();
+
+    if (shuttle.active && contactPos.distanceTo(headPos) > 0.14) {
+      const dir = contactPos.clone().sub(headPos).normalize();
+      contactPos.copy(headPos).addScaledVector(dir, 0.14);
+    }
+
+    contactPos.y = MathUtils.clamp(contactPos.y, 0.36, this.pendingIsJump ? 2.95 : 2.75);
+    contactPos.z = Math.max(0.22, contactPos.z);
+
+    const solved = solveShotVelocity(
+      contactPos,
+      this.pendingAim,
+      this.pendingShotType,
+      this.pendingQuality,
+      this.pendingIsJump
+    );
+
+    shuttle.launch(contactPos, solved.velocity, 'player', this.pendingShotType);
+    this.triggerImpactRecoil(solved.speedKmh);
+
+    this.onShotFired({
+      strokeLabel: `${spec.label}`,
+      shotType: this.pendingShotType,
+      gripInfo: this.grip.getInfo(),
+      speedKmh: solved.speedKmh,
+      quality: this.pendingQuality,
+      qualityLabel: `${TIMING_LABELS[this.pendingQuality]} · ${SHOT_PROFILES[this.pendingShotType].label}`,
+      netClearance: solved.netClearance,
+      contactPos: contactPos.clone(),
+      launchVel: solved.velocity.clone(),
+      isJump: this.pendingIsJump,
+    });
+
+    // Keep unused intent lint-clean (available for future spin/slice modifiers)
+    void this.pendingIntent;
+  }
+}

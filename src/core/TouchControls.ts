@@ -1,0 +1,288 @@
+import type { ShotIntent } from '../character/PlayerController.ts';
+
+export interface TouchControlsCallbacks {
+  onStickMove: (x: number, z: number) => void;
+  onShot: (intent: ShotIntent, aimSwipeX?: number) => void;
+  onAimSwipe?: (swipeX: number) => void;
+  onLunge: () => void;
+}
+
+const MAX_RADIUS = 46;
+const ZONE_PAD = 68;
+
+/**
+ * Multi-touch mobile landscape virtual joystick & thumb-arc action cluster.
+ * Uses isolated PointerEvent IDs so movement and strokes work simultaneously.
+ */
+export class TouchControls {
+  private readonly rootEl = document.getElementById('touch-controls')!;
+  private readonly stickZone = document.getElementById('touch-stick-zone')!;
+  private readonly stickBase = document.getElementById('touch-stick-base')!;
+  private readonly stickKnob = document.getElementById('touch-stick-knob')!;
+  private readonly btnSmash = document.getElementById('touch-btn-smash')!;
+  private readonly btnClear = document.getElementById('touch-btn-clear')!;
+  private readonly btnDrop = document.getElementById('touch-btn-drop')!;
+  private readonly btnLunge = document.getElementById('touch-btn-lunge')!;
+  private readonly rotateOverlay = document.getElementById('rotate-overlay')!;
+  private readonly btnRotateFullscreen = document.getElementById('btn-rotate-fullscreen')!;
+  private readonly btnRotateDismiss = document.getElementById('btn-rotate-dismiss')!;
+
+  private enabled = false;
+  private suppressed = false;
+  private portraitDismissed = false;
+  private stickPointerId: number | null = null;
+  private stickOriginX = 0;
+  private stickOriginY = 0;
+
+  private readonly callbacks: TouchControlsCallbacks;
+
+  constructor(callbacks: TouchControlsCallbacks) {
+    this.callbacks = callbacks;
+    this.bindStick();
+    this.bindShotButton(this.btnSmash, 'smash_drive');
+    this.bindShotButton(this.btnClear, 'clear_lift');
+    this.bindShotButton(this.btnDrop, 'drop_net');
+    this.bindLungeButton(this.btnLunge);
+    this.bindRotateOverlay();
+  }
+
+  public static shouldAutoEnable(): boolean {
+    if (typeof window === 'undefined') return false;
+    const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+    return coarse && Math.min(window.innerWidth, window.innerHeight) <= 950;
+  }
+
+  public isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  public setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    document.body.classList.toggle('touch-mode', enabled);
+    if (!enabled) {
+      this.resetStick();
+      this.portraitDismissed = false;
+    }
+    this.syncVisibility();
+  }
+
+  public setSuppressed(suppressed: boolean): void {
+    this.suppressed = suppressed;
+    if (suppressed) {
+      this.resetStick();
+    }
+    this.syncVisibility();
+  }
+
+  public handleViewportChange(): void {
+    if (window.innerWidth >= window.innerHeight) {
+      this.rotateOverlay.classList.add('hidden');
+    } else {
+      this.syncRotateOverlay();
+    }
+  }
+
+  public setServeMode(isPlayerServe: boolean): void {
+    this.setButtonLabel(
+      this.btnClear,
+      isPlayerServe ? '高遠發球' : '高遠 / 挑',
+      isPlayerServe ? 'CLEAR' : 'CLEAR'
+    );
+    this.setButtonLabel(
+      this.btnSmash,
+      isPlayerServe ? '平快發球' : '殺 / 平抽',
+      isPlayerServe ? 'FLICK' : 'SMASH'
+    );
+    this.setButtonLabel(
+      this.btnDrop,
+      isPlayerServe ? '網前短球' : '切 / 網前',
+      isPlayerServe ? 'SHORT' : 'DROP'
+    );
+    this.btnClear.classList.toggle('serve-pulse', isPlayerServe);
+    this.btnDrop.classList.toggle('serve-pulse', isPlayerServe);
+    this.btnSmash.classList.toggle('serve-pulse', isPlayerServe);
+  }
+
+  private setButtonLabel(btn: HTMLElement, main: string, sub: string): void {
+    const mainEl = btn.querySelector('.touch-btn-main');
+    const subEl = btn.querySelector('.touch-btn-sub');
+    if (mainEl) mainEl.textContent = main;
+    if (subEl) subEl.textContent = sub;
+  }
+
+  private syncVisibility(): void {
+    const showControls = this.enabled && !this.suppressed;
+    this.rootEl.classList.toggle('hidden', !showControls);
+    this.syncRotateOverlay();
+  }
+
+  private syncRotateOverlay(): void {
+    const shouldShow =
+      this.enabled &&
+      !this.suppressed &&
+      !this.portraitDismissed &&
+      window.innerHeight > window.innerWidth;
+    this.rotateOverlay.classList.toggle('hidden', !shouldShow);
+  }
+
+  private resetStick(): void {
+    this.stickPointerId = null;
+    this.stickBase.classList.remove('active');
+    this.stickBase.style.left = '';
+    this.stickBase.style.top = '';
+    this.stickBase.style.bottom = '';
+    this.stickKnob.style.transform = 'translate3d(0px, 0px, 0px)';
+    this.callbacks.onStickMove(0, 0);
+  }
+
+  private bindStick(): void {
+    const onDown = (e: PointerEvent) => {
+      if (!this.enabled || this.suppressed || this.stickPointerId !== null) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      this.stickPointerId = e.pointerId;
+      try {
+        this.stickZone.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic events or unsupported environments may skip capture
+      }
+
+      const rect = this.stickZone.getBoundingClientRect();
+      const rawX = e.clientX - rect.left;
+      const rawY = e.clientY - rect.top;
+      const cx = Math.max(ZONE_PAD, Math.min(rect.width - ZONE_PAD, rawX));
+      const cy = Math.max(ZONE_PAD, Math.min(rect.height - ZONE_PAD, rawY));
+
+      this.stickOriginX = rect.left + cx;
+      this.stickOriginY = rect.top + cy;
+      this.stickBase.style.left = `${cx - 62}px`;
+      this.stickBase.style.top = `${cy - 62}px`;
+      this.stickBase.style.bottom = 'auto';
+      this.stickBase.classList.add('active');
+
+      this.updateStickFromPoint(e.clientX, e.clientY);
+    };
+
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerId !== this.stickPointerId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.updateStickFromPoint(e.clientX, e.clientY);
+    };
+
+    const onEnd = (e: PointerEvent) => {
+      if (e.pointerId !== this.stickPointerId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.resetStick();
+    };
+
+    this.stickZone.addEventListener('pointerdown', onDown);
+    this.stickZone.addEventListener('pointermove', onMove);
+    this.stickZone.addEventListener('pointerup', onEnd);
+    this.stickZone.addEventListener('pointercancel', onEnd);
+    this.stickZone.addEventListener('lostpointercapture', onEnd);
+  }
+
+  private updateStickFromPoint(clientX: number, clientY: number): void {
+    const dx = clientX - this.stickOriginX;
+    const dy = clientY - this.stickOriginY;
+    const dist = Math.hypot(dx, dy);
+    const scale = dist > MAX_RADIUS ? MAX_RADIUS / dist : 1;
+    const clampedX = dx * scale;
+    const clampedY = dy * scale;
+    this.stickKnob.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0px)`;
+    this.callbacks.onStickMove(clampedX / MAX_RADIUS, clampedY / MAX_RADIUS);
+  }
+
+  private bindShotButton(btn: HTMLElement, intent: ShotIntent): void {
+    let activeId: number | null = null;
+    let startX = 0;
+
+    btn.addEventListener('pointerdown', (e) => {
+      if (!this.enabled || this.suppressed) return;
+      e.preventDefault();
+      e.stopPropagation();
+      activeId = e.pointerId;
+      startX = e.clientX;
+      btn.classList.add('pressed');
+      try {
+        btn.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failure on synthetic pointers
+      }
+      try {
+        navigator.vibrate?.(10);
+      } catch {
+        // Ignore unsupported vibrate API
+      }
+      this.callbacks.onShot(intent);
+    });
+
+    btn.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== activeId) return;
+      const swipeX = Math.max(-1, Math.min(1, (e.clientX - startX) / 48));
+      if (Math.abs(swipeX) > 0.25) {
+        this.callbacks.onAimSwipe?.(swipeX);
+      }
+    });
+
+    const release = (e: PointerEvent) => {
+      if (e.pointerId !== activeId) return;
+      activeId = null;
+      btn.classList.remove('pressed');
+    };
+    btn.addEventListener('pointerup', release);
+    btn.addEventListener('pointercancel', release);
+    btn.addEventListener('lostpointercapture', release);
+  }
+
+  private bindLungeButton(btn: HTMLElement): void {
+    let activeId: number | null = null;
+
+    btn.addEventListener('pointerdown', (e) => {
+      if (!this.enabled || this.suppressed) return;
+      e.preventDefault();
+      e.stopPropagation();
+      activeId = e.pointerId;
+      btn.classList.add('pressed');
+      try {
+        navigator.vibrate?.(14);
+      } catch {
+        // Ignore unsupported vibrate API
+      }
+      this.callbacks.onLunge();
+    });
+
+    const release = (e: PointerEvent) => {
+      if (e.pointerId !== activeId) return;
+      activeId = null;
+      btn.classList.remove('pressed');
+    };
+    btn.addEventListener('pointerup', release);
+    btn.addEventListener('pointercancel', release);
+    btn.addEventListener('lostpointercapture', release);
+  }
+
+  private bindRotateOverlay(): void {
+    this.btnRotateFullscreen.addEventListener('click', () => {
+      const root = document.documentElement;
+      const fsPromise = root.requestFullscreen?.();
+      const tryLock = () => {
+        const ori = screen.orientation as unknown as { lock?: (o: string) => Promise<void> } | undefined;
+        void ori?.lock?.('landscape').catch(() => {});
+      };
+      if (fsPromise) {
+        void fsPromise.then(tryLock, tryLock);
+      } else {
+        tryLock();
+      }
+    });
+
+    this.btnRotateDismiss.addEventListener('click', () => {
+      this.portraitDismissed = true;
+      this.rotateOverlay.classList.add('hidden');
+    });
+  }
+}
