@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <title>RallyKinetics — 擬真 3D 羽球 21 分制單打</title>
+    <script type="module" crossorigin src="./assets/index-DAU0WECu.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-C4zGHd-I.css">
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="hud" class="hud-root">
+      <!-- Top-Left BWF Broadcast Scoreboard (shown in 21-point Match Mode) -->
+      <section id="bwf-scoreboard" class="bwf-bug">
+        <div class="bwf-head">
+          <div class="bwf-head-left">
+            <span class="bwf-brand-bar"></span>
+            <span class="bwf-title">BWF SINGLES</span>
+            <span id="bwf-game-label" class="bwf-game-label">第 1 局</span>
+          </div>
+          <div class="bwf-head-right">
+            <span id="bwf-callout" class="bwf-callout hidden">GAME POINT</span>
+            <span id="bwf-rally" class="bwf-rally hidden">0 拍</span>
+          </div>
+        </div>
+        <div class="bwf-row bwf-row-player">
+          <div class="bwf-name-col">
+            <span id="bwf-serve-p" class="bwf-serve-dot"></span>
+            <span class="bwf-tag">YOU</span>
+            <span class="bwf-name">我方選手</span>
+          </div>
+          <div id="bwf-hist-p" class="bwf-hist"></div>
+          <div id="bwf-games-p" class="bwf-games">0</div>
+          <div id="bwf-pts-p" class="bwf-pts">0</div>
+        </div>
+        <div class="bwf-row bwf-row-opp">
+          <div class="bwf-name-col">
+            <span id="bwf-serve-o" class="bwf-serve-dot hidden"></span>
+            <span class="bwf-tag bwf-tag-opp">AI</span>
+            <span class="bwf-name">對手選手</span>
+          </div>
+          <div id="bwf-hist-o" class="bwf-hist"></div>
+          <div id="bwf-games-o" class="bwf-games">0</div>
+          <div id="bwf-pts-o" class="bwf-pts">0</div>
+        </div>
+      </section>
+
+      <!-- Top-Left Telemetry & Biomechanics (shown in Drill Modes or toggled via 數據面板) -->
+      <section id="lab-telemetry-panel" class="panel panel-tl hidden">
+        <div class="brand-row">
+          <span class="badge-live">LAB</span>
+          <h1>動作與物理數據</h1>
+        </div>
+        <div class="telemetry-grid">
+          <div class="stat">
+            <span class="label">目前握拍</span>
+            <span id="hud-grip" class="value grip-pill grip-ready">放鬆待機握拍</span>
+          </div>
+          <div class="stat-desc" id="hud-grip-desc">虎口放鬆，準備隨時依來球切換正反手</div>
+          <div class="stat">
+            <span class="label">動作階段</span>
+            <span id="hud-phase" class="value">待機準備</span>
+          </div>
+          <div class="stat-row">
+            <div class="mini-stat">
+              <span class="label">出拍球速</span>
+              <span id="hud-launch-speed" class="mono">0 km/h</span>
+            </div>
+            <div class="mini-stat">
+              <span class="label">即時球速</span>
+              <span id="hud-live-speed" class="mono">0 km/h</span>
+            </div>
+            <div class="mini-stat">
+              <span class="label">最高點</span>
+              <span id="hud-apex" class="mono">0.0 m</span>
+            </div>
+            <div class="mini-stat">
+              <span class="label">對打拍數</span>
+              <span id="hud-rally" class="mono">0</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Top-Right Clean Broadcast Toolbar + Collapsible Lab/Drill Drawer -->
+      <section class="panel panel-tr">
+        <div class="btn-row primary-toolbar">
+          <button id="btn-match-mode" data-mode="ai" class="active">21分賽 (5)</button>
+          <button id="btn-camera" title="快捷鍵 V">視角：BWF 轉播 (V)</button>
+          <button id="btn-audio" class="highlight" title="快捷鍵 M">開啟音效 🔇 (M)</button>
+          <input id="slider-volume" type="range" min="0" max="100" value="85" class="vol-slider" title="音量" />
+          <button id="btn-touch-mode" title="切換手機橫向虛擬搖桿操作模式">觸控搖桿</button>
+          <button id="btn-replay" title="快捷鍵 C">回放 (C)</button>
+          <button id="btn-feed" title="快捷鍵 R">重發 (R)</button>
+          <button id="btn-tools-toggle" title="展開多球訓練與動作檢視工具">訓練 / 工具 ▾</button>
+        </div>
+        <div id="tools-drawer" class="tools-drawer hidden">
+          <div class="btn-group-label">多球訓練與對戰模式 (1–5)</div>
+          <div class="btn-row" id="mode-buttons">
+            <button data-mode="clear">1 高遠多球</button>
+            <button data-mode="net">2 網前小球</button>
+            <button data-mode="drive">3 平抽快球</button>
+            <button data-mode="footwork">4 米字隨機</button>
+            <button data-mode="ai" class="active">5 21分正式賽</button>
+          </div>
+          <div class="btn-row secondary-row">
+            <button id="btn-lab-telemetry" title="切換顯示握拍與球速數據面板">數據面板</button>
+            <button id="btn-slowmo" title="快捷鍵 T">速度：1.0x (T)</button>
+            <button id="btn-pause" title="快捷鍵 P">暫停 (P)</button>
+            <button id="btn-grip" title="快捷鍵 G">握拍預覽 (G)</button>
+            <button id="btn-helpers" title="快捷鍵 H">落點輔助 (H)</button>
+            <button id="btn-poselab" title="打開動作檢視室">動作檢視</button>
+            <button id="btn-mocap" title="匯入 3D 角色 (.glb) 與影片動捕動畫">模型 / 動捕</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Bottom-Right Collapsible Mocap / GLB Studio Panel -->
+      <section id="mocap-panel" class="panel panel-br hidden">
+        <div class="poselab-header">
+          <span class="poselab-title">角色模型與影片 AI 動捕 Studio</span>
+          <button id="btn-mocap-close" class="poselab-close">關閉</button>
+        </div>
+        <div class="btn-group-label">0. 影片 AI 動態追蹤（免外部工具，直接套用內建選手）</div>
+        <div class="btn-row">
+          <label class="file-btn" for="input-video-track">選擇羽球影片 (.mp4/.webm)</label>
+          <input id="input-video-track" type="file" accept="video/mp4,video/webm,video/*" hidden />
+          <button id="btn-export-json">匯出動作 JSON</button>
+          <label class="file-btn secondary-file" for="input-pose-json">匯入 JSON</label>
+          <input id="input-pose-json" type="file" accept=".json,application/json" hidden />
+        </div>
+        <canvas id="video-track-canvas" width="260" height="128" class="video-track-canvas hidden"></canvas>
+        <div id="video-track-status" class="stat-desc">
+          將下載好的 YouTube / BWF 單人慢動作短片（建議 3–8 秒）拖入，瀏覽器會用 MediaPipe 3D 骨架直接追蹤！
+        </div>
+
+        <div class="btn-group-label">1. 3D 角色模型 (.glb)</div>
+        <div class="btn-row">
+          <button id="btn-preset-male">預設男選手 (.glb)</button>
+          <button id="btn-preset-female">預設女選手 (.glb)</button>
+          <label class="file-btn" for="input-glb-model">匯入自訂 .glb</label>
+          <input id="input-glb-model" type="file" accept=".glb,.gltf" hidden />
+          <button id="btn-restore-rig">切回內建選手</button>
+          <button id="btn-flip-rig">翻轉朝向</button>
+        </div>
+        <div id="mocap-rig-status" class="stat-desc">目前使用：內建雕塑運動員（雙腳 2-Bone IK 貼地鎖定）</div>
+
+        <div class="btn-group-label">2. 動捕動畫片段 (.glb / 影片追蹤) 綁定球路</div>
+        <div class="btn-row">
+          <label class="file-btn" for="input-glb-anim">匯入動捕 .glb</label>
+          <input id="input-glb-anim" type="file" accept=".glb,.gltf" hidden />
+          <button id="btn-clear-bindings">重設綁定</button>
+        </div>
+        <div class="mocap-form">
+          <select id="select-mocap-clip" class="mocap-select">
+            <option value="">（尚未匯入動畫片段）</option>
+          </select>
+          <select id="select-mocap-stroke" class="mocap-select">
+            <option value="fh_clear">正手高遠球</option>
+            <option value="fh_smash">正手重殺</option>
+            <option value="fh_jump_smash">正手跳殺</option>
+            <option value="fh_drop">正手切球</option>
+            <option value="bh_clear">反手高遠球</option>
+            <option value="fh_drive">正手平抽</option>
+            <option value="bh_drive">反手平抽</option>
+            <option value="fh_net">正手網前搓球</option>
+            <option value="bh_net">反手網前搓球</option>
+            <option value="fh_lift">正手挑球</option>
+            <option value="fh_dive_save">正手魚躍撲球</option>
+            <option value="bh_dive_save">反手魚躍撲球</option>
+          </select>
+          <div class="mocap-inline">
+            <span class="label">擊球幀%</span>
+            <input id="input-mocap-impact" type="number" min="10" max="95" value="56" class="mocap-num" />
+            <button id="btn-bind-clip">綁定球路</button>
+            <button id="btn-preview-clip">預覽 56%</button>
+          </div>
+        </div>
+        <div id="mocap-bindings-list" class="stat-desc">尚未綁定任何動捕片段（實戰預設使用內建生物力學動作）</div>
+
+        <div class="btn-group-label">3. 步法動捕混成樹（.glb 上下半身分層）</div>
+        <div class="mocap-form">
+          <div class="mocap-inline">
+            <select id="select-loco-slot" class="mocap-select">
+              <option value="idle">待機 (idle)</option>
+              <option value="approach_forward">上網墊步 (approach_forward)</option>
+              <option value="chasse_right">右側併步 (chasse_right)</option>
+              <option value="chasse_left">左側併步 (chasse_left)</option>
+              <option value="rear_fh">正手退步 (rear_fh)</option>
+              <option value="rear_bh">反手退步 (rear_bh)</option>
+              <option value="lunge_brake">上網箭步 (lunge_brake)</option>
+            </select>
+            <button id="btn-bind-loco">綁定步法</button>
+            <button id="btn-clear-loco">清除步法</button>
+          </div>
+        </div>
+        <div id="loco-bindings-list" class="stat-desc">尚未綁定步法動捕片段（實戰預設使用內建 IK 步態＋速度脈衝）</div>
+      </section>
+
+      <!-- Bottom-Right Collapsible Pose Lab Panel -->
+      <section id="pose-lab-panel" class="panel panel-br hidden">
+        <div class="poselab-header">
+          <span class="poselab-title">動作檢視室 Pose Lab</span>
+          <button id="btn-poselab-close" class="poselab-close">結束檢視並繼續遊戲</button>
+        </div>
+        <div class="btn-group-label">選擇動作</div>
+        <div class="btn-row poselab-strokes" id="poselab-strokes">
+          <button data-stroke="ready" class="active">待機</button>
+          <button data-stroke="fh_clear">正手高遠</button>
+          <button data-stroke="fh_smash">正手重殺</button>
+          <button data-stroke="fh_jump_smash">正手跳殺</button>
+          <button data-stroke="fh_drop">正手切球</button>
+          <button data-stroke="bh_clear">反手高遠</button>
+          <button data-stroke="fh_drive">正手平抽</button>
+          <button data-stroke="bh_drive">反手平抽</button>
+          <button data-stroke="fh_net">正手搓球</button>
+          <button data-stroke="bh_net">反手搓球</button>
+          <button data-stroke="fh_lift">正手挑球</button>
+          <button data-stroke="fh_dive_save">正手魚躍</button>
+          <button data-stroke="bh_dive_save">反手魚躍</button>
+        </div>
+        <div class="btn-group-label">步法檢視 (Phase 1.5)</div>
+        <div class="btn-row poselab-footwork" id="poselab-footwork">
+          <button data-stroke="fw_split">自動啟動步</button>
+          <button data-stroke="fw_chasse">側向併步</button>
+          <button data-stroke="fw_rear">側身退步</button>
+          <button data-stroke="fw_lunge">上網箭步</button>
+          <button data-stroke="fw_bh_lunge">反手箭步</button>
+        </div>
+        <div class="poselab-slider-row">
+          <span class="label">動作進度：<strong id="pose-phase-pct">56%</strong></span>
+          <span id="pose-phase-name" class="poselab-phase-name">待機準備</span>
+        </div>
+        <input id="pose-phase-slider" type="range" min="0" max="100" step="1" value="56" />
+        <div class="btn-row poselab-quick">
+          <button data-u="26">架拍 26%</button>
+          <button data-u="42">倒拍/反弓 42%</button>
+          <button data-u="56">擊球 56%</button>
+          <button data-u="78">收拍 78%</button>
+        </div>
+        <div class="btn-row poselab-cams">
+          <button id="btn-poselab-play">自動播動作</button>
+          <button data-cam="side">側面全身</button>
+          <button data-cam="front">正面斜角</button>
+          <button data-cam="grip">握拍特寫</button>
+        </div>
+      </section>
+
+      <!-- Center-Top Transient Shot Feedback Toast -->
+      <div id="hud-toast" class="toast hidden">
+        <div id="hud-toast-title" class="toast-title">正手殺球</div>
+        <div id="hud-toast-sub" class="toast-sub">312 km/h · 甜區完美</div>
+      </div>
+
+      <!-- Bottom-Center Service Prompt Pill -->
+      <div id="hud-serve-prompt" class="serve-prompt hidden">
+        <span id="hud-serve-text">我方發球（右區）</span>
+        <span class="serve-keys"><kbd>左鍵</kbd>/<kbd>J</kbd> 高遠發球</span>
+        <span class="serve-keys"><kbd>Q</kbd>/<kbd>L</kbd> 網前短球</span>
+        <span class="serve-keys"><kbd>右鍵</kbd>/<kbd>K</kbd> 平快發球</span>
+        <span class="serve-touch-hint">點擊右側按鍵發球 · 左搖桿微調站位</span>
+      </div>
+
+      <!-- Match Result Modal (Best of 3 / 21-Point Singles) -->
+      <div id="match-result-modal" class="match-modal hidden">
+        <div class="match-card">
+          <div id="match-result-kicker" class="match-kicker">BWF SINGLES RESULT</div>
+          <h2 id="match-result-title" class="match-title">比賽勝利 VICTORY</h2>
+          <div id="match-result-sets" class="match-sets">21-15 · 21-18</div>
+          <div class="match-stats-grid">
+            <div class="mstat"><span class="label">總得分回合</span><strong id="mstat-rallies" class="mono">0</strong></div>
+            <div class="mstat"><span class="label">最長多拍</span><strong id="mstat-longest" class="mono">0 拍</strong></div>
+            <div class="mstat"><span class="label">最高出拍</span><strong id="mstat-peak" class="mono">0 km/h</strong></div>
+            <div class="mstat"><span class="label">發球 ACE</span><strong id="mstat-aces" class="mono">0</strong></div>
+          </div>
+          <div class="match-actions">
+            <button id="btn-rematch" class="btn-primary">再打一場 (R)</button>
+            <button id="btn-to-drills">切回多球練習</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pause / Biomechanics Hint -->
+      <div id="hud-orbit-hint" class="orbit-hint hidden">
+        特寫暫停中 · 可拖曳滑鼠旋轉 / 滾輪縮放
+      </div>
+
+      <!-- Broadcast Replay Overlay Badge -->
+      <div id="hud-replay-badge" class="replay-badge hidden">
+        REPLAY · 0.45x (按 C / Esc 結束)
+      </div>
+
+      <!-- Mobile Landscape Virtual Joystick & Thumb-Arc Controls -->
+      <div id="touch-controls" class="touch-controls hidden">
+        <div id="touch-stick-zone" class="touch-stick-zone" aria-label="移動虛擬搖桿">
+          <div id="touch-stick-base" class="touch-stick-base">
+            <span class="stick-arrow up"></span>
+            <span class="stick-arrow down"></span>
+            <span class="stick-arrow left"></span>
+            <span class="stick-arrow right"></span>
+            <div id="touch-stick-knob" class="touch-stick-knob"></div>
+          </div>
+        </div>
+        <div id="touch-actions" class="touch-actions" aria-label="擊球按鈕">
+          <button id="touch-btn-smash" type="button" class="touch-btn touch-btn-smash">
+            <span class="touch-btn-main">殺 / 平抽</span>
+            <span class="touch-btn-sub">SMASH</span>
+          </button>
+          <button id="touch-btn-clear" type="button" class="touch-btn touch-btn-clear">
+            <span class="touch-btn-main">高遠 / 挑</span>
+            <span class="touch-btn-sub">CLEAR</span>
+          </button>
+          <button id="touch-btn-drop" type="button" class="touch-btn touch-btn-drop">
+            <span class="touch-btn-main">切 / 網前</span>
+            <span class="touch-btn-sub">DROP</span>
+          </button>
+          <button id="touch-btn-lunge" type="button" class="touch-btn touch-btn-lunge">
+            <span class="touch-btn-main">撲救</span>
+            <span class="touch-btn-sub">LUNGE</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Portrait Orientation Hint Overlay -->
+      <div id="rotate-overlay" class="rotate-overlay hidden">
+        <div class="rotate-card">
+          <div class="rotate-icon" aria-hidden="true"></div>
+          <h2>建議橫拿手機遊玩</h2>
+          <p>橫向全螢幕使用雙手虛擬搖桿，視野最完整、揮拍反應最順手</p>
+          <div class="rotate-actions">
+            <button id="btn-rotate-fullscreen" type="button" class="btn-primary">全螢幕橫向遊玩</button>
+            <button id="btn-rotate-dismiss" type="button">繼續直式遊玩</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom-Left Compact Controls Cheat Sheet & Gamepad Status -->
+      <section class="panel panel-bl">
+        <div class="gamepad-row">
+          <span id="hud-gamepad-dot" class="dot offline"></span>
+          <span id="hud-gamepad-text">未偵測到手把（支援 Xbox / PS / Switch Pro）</span>
+        </div>
+        <div class="controls-list">
+          <span><kbd>WASD</kbd> 移動</span>
+          <span><kbd>滑鼠</kbd> 瞄準</span>
+          <span><kbd>Space</kbd> 撲救</span>
+          <span><kbd>左鍵/J</kbd> 高遠/挑</span>
+          <span><kbd>右鍵/K</kbd> 殺/平抽</span>
+          <span><kbd>Q/L</kbd> 切/網前</span>
+        </div>
+      </section>
+    </div>
+  </body>
+</html>
