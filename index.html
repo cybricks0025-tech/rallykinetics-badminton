@@ -221,6 +221,7 @@
             <button id="btn-grip" title="快捷鍵 G">握拍預覽 (G)</button>
             <button id="btn-helpers" class="active" title="快捷鍵 H">落點輔助 (H)</button>
             <button id="btn-sweetspot" class="active" title="切換完美擊球甜蜜點系統與超級殺球 (快捷鍵 B)">甜蜜點：開 (B)</button>
+            <button id="btn-smart-assist" class="active" title="開啟時按住蓄力可自動微步對準來球並支援 E 鍵智能擊球">流暢輔助：開</button>
             <button id="btn-dynamic-cam" class="active" title="切換 BWF 轉播鏡頭動態跟隨">動態鏡頭：開</button>
             <button id="btn-poselab" title="打開動作檢視室">動作檢視</button>
             <button id="btn-mocap" title="匯入 3D 角色 (.glb) 與影片動捕動畫">模型 / 動捕</button>
@@ -363,6 +364,15 @@
       <div id="hud-toast" class="toast hidden">
         <div id="hud-toast-title" class="toast-title">正手殺球</div>
         <div id="hud-toast-sub" class="toast-sub">312 km/h · 甜區完美</div>
+      </div>
+
+      <!-- Contextual Chance-Ball & Hold-to-Charge Bar -->
+      <div id="hud-charge-meter" class="charge-meter hidden" aria-live="polite">
+        <div id="hud-charge-label" class="charge-label">⚡ 殺球機會 · 按住右鍵 / K / E 蓄力跳殺</div>
+        <div id="hud-charge-track" class="charge-bar-track hidden">
+          <div class="charge-sweet-zone"></div>
+          <div id="hud-charge-fill" class="charge-bar-fill" style="width:0%"></div>
+        </div>
       </div>
 
       <!-- Bottom-Center Service Prompt Pill -->
@@ -534,6 +544,10 @@
             <span class="touch-btn-main">撲救</span>
             <span class="touch-btn-sub">LUNGE</span>
           </button>
+          <button id="touch-btn-smart" type="button" class="touch-btn touch-btn-smart">
+            <span class="touch-btn-main">智能</span>
+            <span class="touch-btn-sub">HIT</span>
+          </button>
         </div>
       </div>
 
@@ -559,10 +573,12 @@
         <div class="controls-list">
           <span><kbd>WASD</kbd> 移動</span>
           <span><kbd>滑鼠</kbd> 瞄準</span>
+          <span><kbd>E</kbd> 智能蓄力</span>
           <span><kbd>Space</kbd> 撲救</span>
           <span><kbd>左鍵/J</kbd> 高遠/挑</span>
           <span><kbd>右鍵/K</kbd> 殺/平抽</span>
           <span><kbd>Q/L</kbd> 切/網前</span>
+          <span><kbd>按住</kbd> 蓄力架拍</span>
         </div>
       </section>
     </div>

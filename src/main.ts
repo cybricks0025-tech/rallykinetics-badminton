@@ -57,6 +57,13 @@ const touchControls = new TouchControls({
     void audio.unlock().then(() => refreshAudioHud());
     input.triggerVirtualShot(intent, swipeX);
   },
+  onShotStart: (intent) => {
+    void audio.unlock().then(() => refreshAudioHud());
+    input.startVirtualShotHold(intent);
+  },
+  onShotRelease: (intent, swipeX) => {
+    input.releaseVirtualShotHold(intent, swipeX);
+  },
   onAimSwipe: (swipeX) => input.setTouchAimSwipe(swipeX),
   onLunge: () => {
     void audio.unlock().then(() => refreshAudioHud());
@@ -295,6 +302,29 @@ const toggleSweetSpot = () => {
   hud.showToast(
     next ? '甜蜜點系統：開啟' : '甜蜜點系統：關閉',
     next ? '同心圓重疊瞬間出拍可觸發超級殺球（過早/過晚易失誤）' : '已關閉時機圈與超級殺球加成',
+    'info'
+  );
+};
+
+const SMART_ASSIST_PREF_KEY = 'rallykinetics.smartAssist';
+const setSmartAssist = (enabled: boolean, persist = true) => {
+  player.setSmartAssistEnabled(enabled);
+  hud.setSmartAssistEnabled(enabled);
+  if (persist) {
+    try {
+      localStorage.setItem(SMART_ASSIST_PREF_KEY, enabled ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }
+};
+
+const toggleSmartAssist = () => {
+  const next = !player.isSmartAssistEnabled();
+  setSmartAssist(next, true);
+  hud.showToast(
+    next ? '流暢輔助：開啟' : '流暢輔助：關閉（硬核模式）',
+    next ? '按住蓄力自動微步卡位，並啟用 E 鍵智能擊球' : '關閉自動對位，早揮拍將觸發真實揮空懲罰',
     'info'
   );
 };
@@ -715,6 +745,7 @@ hud = new HudController({
   onCycleGripPreview: cycleGripPreview,
   onToggleHelpers: toggleHelpers,
   onToggleSweetSpot: toggleSweetSpot,
+  onToggleSmartAssist: toggleSmartAssist,
   onResetFeed: resetFeed,
   onToggleReplay: toggleReplay,
   onToggleAudio: toggleAudio,
@@ -946,6 +977,16 @@ try {
 }
 setSweetSpot(initialSweetSpot, false);
 
+// Initialize Smart Assist preference (default ON for smooth hold-to-charge & long rallies)
+let initialSmartAssist = true;
+try {
+  const savedSA = localStorage.getItem(SMART_ASSIST_PREF_KEY);
+  if (savedSA === '0') initialSmartAssist = false;
+} catch {
+  // Ignore storage errors
+}
+setSmartAssist(initialSmartAssist, false);
+
 // Initialize AI Opponent playstyle & difficulty preference
 let initialAiStyle: AiStyleId = 'aggressive';
 let initialAiDiff: AiDifficultyId = 'standard';
@@ -1116,30 +1157,53 @@ function animate(now: number): void {
       if (frame.lungeDashPressed) {
         player.triggerBurstLunge(frame.moveX, frame.moveZ);
       }
-      if (frame.shotAction) {
-        if (match.isWaitingForPlayerServe()) {
+
+      if (match.isWaitingForPlayerServe()) {
+        if (frame.shotAction) {
           if (match.handlePlayerServe(frame.shotAction, frame.aimTarget, player, shuttle)) {
             input.consumeShotBuffer();
-          }
-        } else {
-          const fired = player.tryRequestShot(frame.shotAction, frame.aimTarget, shuttle);
-          if (fired) {
-            input.consumeShotBuffer();
+            input.cancelHeldShot();
           }
         }
-      }
+      } else {
+        const oppPos = match.getOpponentPosition();
+        const chargeFired = player.updateHoldCharge(
+          effectiveSimDt,
+          frame.heldShotIntent,
+          frame.shotReleased,
+          frame.aimTarget,
+          shuttle,
+          oppPos
+        );
+        if (chargeFired) {
+          input.consumeShotBuffer();
+          input.cancelHeldShot();
+        } else if (frame.shotAction) {
+          const fired = player.tryRequestShot(frame.shotAction, frame.aimTarget, shuttle, oppPos);
+          if (fired) {
+            input.consumeShotBuffer();
+            input.cancelHeldShot();
+          }
+        }
 
-      // Anti-mash early-whiff: clicking way too early on a live incoming rally ball swings air & locks out briefly
-      if (
-        frame.shotBufferExpired &&
-        player.isSweetSpotEnabled() &&
-        !match.isWaitingForPlayerServe() &&
-        shuttle.active &&
-        shuttle.lastHitter !== 'player' &&
-        shuttle.position.z > 0.35 &&
-        !player.getReplayState().isStroking
-      ) {
-        player.triggerEarlyWhiffSwing(frame.shotBufferExpired);
+        // Smooth intercept steering while charging or gliding toward the ball
+        const assisted = player.computeAssistMove(shuttle, activeMoveX, activeMoveZ);
+        activeMoveX = assisted.moveX;
+        activeMoveZ = assisted.moveZ;
+
+        // Hardcore anti-mash early-whiff only when NOT holding charge AND Smart Assist is OFF
+        if (
+          frame.shotBufferExpired &&
+          player.isSweetSpotEnabled() &&
+          !player.isSmartAssistEnabled() &&
+          frame.heldShotIntent === null &&
+          shuttle.active &&
+          shuttle.lastHitter !== 'player' &&
+          shuttle.position.z > 0.35 &&
+          !player.getReplayState().isStroking
+        ) {
+          player.triggerEarlyWhiffSwing(frame.shotBufferExpired);
+        }
       }
     }
 
@@ -1228,6 +1292,18 @@ function animate(now: number): void {
   cameraRig.update(realDt, player.position, racketHandPos, shuttle.position, isPaused);
   renderer.render(scene, cameraRig.camera);
 
+  // Update contextual chance-ball banner, hold-to-charge gauge & touch button glow
+  const shotCtx = player.evaluateShotContext(shuttle);
+  const inLiveRally =
+    !autoDemo.enabled && (match.mode !== 'ai' || match.rules.phase === 'rally');
+  hud.updateChargeHud(shotCtx, input.isTouchMode(), inLiveRally);
+  touchControls.updateContextualState(
+    inLiveRally ? shotCtx.mode : 'idle',
+    shotCtx.chargeIntent,
+    shotCtx.charge01,
+    match.isWaitingForPlayerServe()
+  );
+
   // Update HUD telemetry & stamina bars
   hud.updateStamina(player.stamina.getSnapshot(), match.getOpponentStaminaSnapshot());
   hud.updateTelemetry(
@@ -1302,6 +1378,12 @@ requestAnimationFrame(animate);
   },
   setSweetSpotEnabled(enabled: boolean) {
     setSweetSpot(Boolean(enabled), false);
+  },
+  setSmartAssistEnabled(enabled: boolean) {
+    setSmartAssist(Boolean(enabled), false);
+  },
+  getShotContext() {
+    return player.evaluateShotContext(shuttle);
   },
   setAiProfile(style: AiStyleId, difficulty: AiDifficultyId) {
     if (isValidAiStyle(style) && isValidAiDiff(difficulty)) {

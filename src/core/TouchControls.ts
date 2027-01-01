@@ -3,6 +3,8 @@ import type { ShotIntent } from '../character/PlayerController.ts';
 export interface TouchControlsCallbacks {
   onStickMove: (x: number, z: number) => void;
   onShot: (intent: ShotIntent, aimSwipeX?: number) => void;
+  onShotStart?: (intent: ShotIntent) => void;
+  onShotRelease?: (intent: ShotIntent, aimSwipeX?: number) => void;
   onAimSwipe?: (swipeX: number) => void;
   onLunge: () => void;
 }
@@ -22,6 +24,7 @@ export class TouchControls {
   private readonly btnClear = document.getElementById('touch-btn-clear')!;
   private readonly btnDrop = document.getElementById('touch-btn-drop')!;
   private readonly btnLunge = document.getElementById('touch-btn-lunge')!;
+  private readonly btnSmart = document.getElementById('touch-btn-smart')!;
   private readonly rotateOverlay = document.getElementById('rotate-overlay')!;
   private readonly btnRotateFullscreen = document.getElementById('btn-rotate-fullscreen')!;
   private readonly btnRotateDismiss = document.getElementById('btn-rotate-dismiss')!;
@@ -42,6 +45,7 @@ export class TouchControls {
     this.bindShotButton(this.btnSmash, 'smash_drive');
     this.bindShotButton(this.btnClear, 'clear_lift');
     this.bindShotButton(this.btnDrop, 'drop_net');
+    this.bindShotButton(this.btnSmart, 'smart_hit');
     this.bindLungeButton(this.btnLunge);
     this.bindRotateOverlay();
   }
@@ -98,9 +102,50 @@ export class TouchControls {
       isPlayerServe ? '網前短球' : '切 / 網前',
       isPlayerServe ? 'SHORT' : 'DROP'
     );
+    this.setButtonLabel(
+      this.btnSmart,
+      isPlayerServe ? '發球' : '智能',
+      isPlayerServe ? 'SERVE' : 'HIT'
+    );
     this.btnClear.classList.toggle('serve-pulse', isPlayerServe);
     this.btnDrop.classList.toggle('serve-pulse', isPlayerServe);
     this.btnSmash.classList.toggle('serve-pulse', isPlayerServe);
+    this.btnSmart.classList.toggle('serve-pulse', isPlayerServe);
+  }
+
+  public updateContextualState(
+    mode: 'idle' | 'smash_chance' | 'drive_chance' | 'net_chance' | 'defense',
+    chargingIntent: ShotIntent | null,
+    charge01: number,
+    isPlayerServe: boolean
+  ): void {
+    if (!isPlayerServe) {
+      if (mode === 'smash_chance') {
+        this.setButtonLabel(this.btnSmash, '殺球！', 'SMASH');
+      } else if (mode === 'drive_chance') {
+        this.setButtonLabel(this.btnSmash, '平抽', 'DRIVE');
+      } else {
+        this.setButtonLabel(this.btnSmash, '殺 / 平抽', 'SMASH');
+      }
+    }
+    this.btnSmash.classList.toggle('smash-opportunity', !isPlayerServe && mode === 'smash_chance');
+    this.btnSmash.classList.toggle('drive-mode', !isPlayerServe && mode === 'drive_chance');
+    this.btnDrop.classList.toggle('net-opportunity', !isPlayerServe && mode === 'net_chance');
+
+    const deg = `${Math.round(Math.max(0, Math.min(1, charge01)) * 360)}deg`;
+    const btnMap: [HTMLElement, ShotIntent][] = [
+      [this.btnSmash, 'smash_drive'],
+      [this.btnClear, 'clear_lift'],
+      [this.btnDrop, 'drop_net'],
+      [this.btnSmart, 'smart_hit'],
+    ];
+    for (const [el, id] of btnMap) {
+      const isCharging = chargingIntent === id;
+      el.classList.toggle('charging', isCharging);
+      if (isCharging) {
+        el.style.setProperty('--charge-deg', deg);
+      }
+    }
   }
 
   private setButtonLabel(btn: HTMLElement, main: string, sub: string): void {
@@ -206,6 +251,7 @@ export class TouchControls {
   private bindShotButton(btn: HTMLElement, intent: ShotIntent): void {
     let activeId: number | null = null;
     let startX = 0;
+    let lastSwipeX = 0;
 
     btn.addEventListener('pointerdown', (e) => {
       if (!this.enabled || this.suppressed) return;
@@ -213,6 +259,7 @@ export class TouchControls {
       e.stopPropagation();
       activeId = e.pointerId;
       startX = e.clientX;
+      lastSwipeX = 0;
       btn.classList.add('pressed');
       try {
         btn.setPointerCapture(e.pointerId);
@@ -224,12 +271,17 @@ export class TouchControls {
       } catch {
         // Ignore unsupported vibrate API
       }
-      this.callbacks.onShot(intent);
+      if (this.callbacks.onShotStart) {
+        this.callbacks.onShotStart(intent);
+      } else {
+        this.callbacks.onShot(intent);
+      }
     });
 
     btn.addEventListener('pointermove', (e) => {
       if (e.pointerId !== activeId) return;
       const swipeX = Math.max(-1, Math.min(1, (e.clientX - startX) / 48));
+      lastSwipeX = swipeX;
       if (Math.abs(swipeX) > 0.25) {
         this.callbacks.onAimSwipe?.(swipeX);
       }
@@ -238,7 +290,8 @@ export class TouchControls {
     const release = (e: PointerEvent) => {
       if (e.pointerId !== activeId) return;
       activeId = null;
-      btn.classList.remove('pressed');
+      btn.classList.remove('pressed', 'charging');
+      this.callbacks.onShotRelease?.(intent, Math.abs(lastSwipeX) > 0.2 ? lastSwipeX : undefined);
     };
     btn.addEventListener('pointerup', release);
     btn.addEventListener('pointercancel', release);

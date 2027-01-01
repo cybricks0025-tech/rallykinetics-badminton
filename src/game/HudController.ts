@@ -4,6 +4,7 @@ import {
   type DrillMode,
 } from '../config/constants.ts';
 import { type GripInfo } from '../character/GripSystem.ts';
+import type { ShotContextReadout } from '../character/PlayerController.ts';
 import { type LocomotionMocapBinding, type LocomotionSlot, type MocapBinding } from '../character/RigAdapter.ts';
 import { STROKE_LIBRARY, type StrokeId } from '../character/StrokeKinematics.ts';
 import type { RacketContactInfo } from '../physics/RacketContact.ts';
@@ -24,6 +25,7 @@ export interface HudCallbacks {
   onCycleGripPreview: () => void;
   onToggleHelpers: () => void;
   onToggleSweetSpot?: () => void;
+  onToggleSmartAssist?: () => void;
   onResetFeed: () => void;
   onToggleReplay: () => void;
   onToggleAudio: () => void;
@@ -95,6 +97,11 @@ export class HudController {
   private readonly btnGrip = document.getElementById('btn-grip')!;
   private readonly btnHelpers = document.getElementById('btn-helpers')!;
   private readonly btnSweetSpot = document.getElementById('btn-sweetspot')!;
+  private readonly btnSmartAssist = document.getElementById('btn-smart-assist')!;
+  private readonly chargeMeterEl = document.getElementById('hud-charge-meter')!;
+  private readonly chargeLabelEl = document.getElementById('hud-charge-label')!;
+  private readonly chargeTrackEl = document.getElementById('hud-charge-track')!;
+  private readonly chargeFillEl = document.getElementById('hud-charge-fill')!;
   private readonly btnFeed = document.getElementById('btn-feed')!;
   private readonly btnAutoDemo = document.getElementById('btn-auto-demo')!;
   private readonly btnDynamicCam = document.getElementById('btn-dynamic-cam')!;
@@ -302,6 +309,7 @@ export class HudController {
     this.btnGrip.addEventListener('click', callbacks.onCycleGripPreview);
     this.btnHelpers.addEventListener('click', callbacks.onToggleHelpers);
     this.btnSweetSpot.addEventListener('click', () => callbacks.onToggleSweetSpot?.());
+    this.btnSmartAssist.addEventListener('click', () => callbacks.onToggleSmartAssist?.());
     this.btnFeed.addEventListener('click', callbacks.onResetFeed);
     this.btnAutoDemo.addEventListener('click', () => callbacks.onToggleAutoDemo?.());
     this.btnDemoTakeover.addEventListener('click', () => callbacks.onToggleAutoDemo?.());
@@ -704,6 +712,39 @@ export class HudController {
     this.btnSweetSpot.classList.toggle('active', enabled);
     this.btnSweetSpot.textContent = enabled ? '甜蜜點：開 (B)' : '甜蜜點：關 (B)';
     this.contactRadarEl.classList.toggle('hidden', !enabled);
+  }
+
+  public setSmartAssistEnabled(enabled: boolean): void {
+    this.btnSmartAssist.classList.toggle('active', enabled);
+    this.btnSmartAssist.textContent = enabled ? '流暢輔助：開' : '流暢輔助：關';
+  }
+
+  public updateChargeHud(
+    ctx: ShotContextReadout,
+    isTouchMode: boolean,
+    inRally: boolean
+  ): void {
+    if (!inRally || (!ctx.charging && ctx.mode !== 'smash_chance')) {
+      this.chargeMeterEl.className = 'charge-meter hidden';
+      return;
+    }
+
+    if (ctx.charging) {
+      this.chargeMeterEl.className = 'charge-meter charging';
+      this.chargeTrackEl.classList.remove('hidden');
+      this.chargeFillEl.style.width = `${Math.round(ctx.charge01 * 100)}%`;
+      this.chargeLabelEl.textContent = ctx.inSweetWindow
+        ? '⚡ 甜區就緒 · 立即放開出拍！'
+        : ctx.mode === 'smash_chance'
+          ? '蓄力跳殺架拍中… 到點自動轟出'
+          : '蓄力架拍中… 放開即可擊球';
+    } else {
+      this.chargeMeterEl.className = 'charge-meter chance-smash';
+      this.chargeTrackEl.classList.add('hidden');
+      this.chargeLabelEl.textContent = isTouchMode
+        ? '⚡ 殺球機會 · 按住「殺球！」或「智能」跳殺'
+        : '⚡ 殺球機會 · 按住 右鍵 / K / E 蓄力跳殺';
+    }
   }
 
   public showContactRadar(

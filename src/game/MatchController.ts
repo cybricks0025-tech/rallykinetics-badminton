@@ -609,10 +609,14 @@ export class MatchController {
     const styleSpec = AI_STYLES[this.aiStyle];
     const diffSpec = AI_DIFFICULTIES[this.aiDifficulty];
     const box = this.rules.getServeBox('opponent');
-    // Legal diagonal target inside player's service court, tightened by difficulty margin
+    // Legal diagonal target inside player's service court, kept fair on Easy/Standard to avoid cheap ACE loops
     const edgeMargin = MathUtils.clamp(diffSpec.sidelineMargin * 0.65, 0.08, 0.55);
-    const xInner = MathUtils.clamp(0.32 + edgeMargin * 0.25, 0.32, 0.85);
-    const xOuter = MathUtils.clamp(2.28 - edgeMargin * 0.72, xInner + 0.35, 2.28);
+    const xInner = MathUtils.clamp(0.38 + edgeMargin * 0.25, 0.38, 0.88);
+    const xOuter = MathUtils.clamp(
+      this.aiDifficulty === 'pro' ? 2.28 - edgeMargin * 0.72 : 1.95 - edgeMargin * 0.65,
+      xInner + 0.35,
+      2.28
+    );
     const xMin = box === 'right' ? xInner : -xOuter;
     const xMax = box === 'right' ? xOuter : -xInner;
     const targetX = xMin + Math.random() * (xMax - xMin);
@@ -623,8 +627,10 @@ export class MatchController {
     if (serveChoice === 'lift') {
       shotType = 'lift';
       targetZ = this.aiDifficulty === 'easy'
-        ? 5.25 + Math.random() * 0.55
-        : 5.65 + Math.random() * 0.65;
+        ? 4.95 + Math.random() * 0.55
+        : this.aiDifficulty === 'standard'
+          ? 5.25 + Math.random() * 0.55
+          : 5.65 + Math.random() * 0.65;
     } else if (serveChoice === 'net') {
       shotType = 'net';
       targetZ = this.aiStyle === 'net_control'
@@ -632,7 +638,9 @@ export class MatchController {
         : 2.35 + Math.random() * 0.35;
     } else {
       shotType = 'drive';
-      targetZ = 4.95 + Math.random() * 0.6;
+      targetZ = this.aiDifficulty === 'pro'
+        ? 4.95 + Math.random() * 0.6
+        : 4.45 + Math.random() * 0.6;
     }
 
     const leftHand = this.opponentRig.getLeftHandWorldPosition();
@@ -1216,11 +1224,21 @@ export class MatchController {
       } else if (this.opponentTargetShot === 'drive') {
         aimZ = 4.0 + Math.random() * 1.25;
       } else {
-        aimZ = this.aiDifficulty === 'easy'
-          ? 4.55 + Math.random() * 1.00
-          : this.aiDifficulty === 'pro' || this.aiStyle === 'defensive'
-            ? 5.45 + Math.random() * 0.83
-            : 5.05 + Math.random() * 1.05;
+        // When stretched or winded, AI occasionally floats a shorter half-court chance lift for rewarding jump-smash finishes!
+        const underPressure = stretchDist > 0.72 || oppStamNow.fatiguePressure > 0.14;
+        const chanceProb =
+          this.aiDifficulty === 'easy' ? 0.65 : this.aiDifficulty === 'standard' ? 0.45 : stretchDist > 0.88 ? 0.22 : 0;
+        if (underPressure && Math.random() < chanceProb) {
+          aimZ = 3.35 + Math.random() * 1.00;
+        } else if (incomingKmh > 220 && this.opponentTargetShot === 'lift') {
+          aimZ = 3.90 + Math.random() * 1.20;
+        } else {
+          aimZ = this.aiDifficulty === 'easy'
+            ? 4.55 + Math.random() * 1.00
+            : this.aiDifficulty === 'pro' || this.aiStyle === 'defensive'
+              ? 5.45 + Math.random() * 0.83
+              : 5.05 + Math.random() * 1.05;
+        }
       }
 
       const aimVec = new Vector3(aimX, 0, aimZ);

@@ -9,6 +9,9 @@ export interface InputFrame {
   aimActive: boolean;
   shotAction: ShotIntent | null;
   shotBufferExpired: ShotIntent | null;
+  heldShotIntent: ShotIntent | null;
+  heldShotDuration: number;
+  shotReleased: { intent: ShotIntent; heldSec: number } | null;
   lungeDashPressed: boolean;
   cycleCameraPressed: boolean;
   toggleSlowMoPressed: boolean;
@@ -55,6 +58,14 @@ export class InputManager {
   private bufferedShot: ShotIntent | null = null;
   private shotBufferTimer = 0;
 
+  // Hold-to-Charge state (coil early, glide into pocket, auto-fire or release at sweet spot!)
+  private heldShotIntent: ShotIntent | null = null;
+  private heldShotDuration = 0;
+  private shotReleasedQueued: { intent: ShotIntent; heldSec: number } | null = null;
+  private heldPointerButton: number | null = null;
+  private heldKeyCode: string | null = null;
+  private heldGpButton: number | null = null;
+
   private lungeDashQueued = false;
   private cycleCameraQueued = false;
   private toggleSlowMoQueued = false;
@@ -86,6 +97,8 @@ export class InputManager {
     domElement.addEventListener('pointermove', this.handlePointerMove);
     domElement.addEventListener('pointerdown', this.handlePointerDown);
     domElement.addEventListener('contextmenu', this.handleContextMenu);
+    window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('blur', this.handleWindowBlur);
   }
 
   public dispose(): void {
@@ -93,6 +106,8 @@ export class InputManager {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('gamepadconnected', this.handleGamepadConnected);
     window.removeEventListener('gamepaddisconnected', this.handleGamepadDisconnected);
+    window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('blur', this.handleWindowBlur);
     this.domElement.removeEventListener('pointermove', this.handlePointerMove);
     this.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.domElement.removeEventListener('contextmenu', this.handleContextMenu);
@@ -149,9 +164,52 @@ export class InputManager {
     this.queueShot(intent);
   }
 
+  public startVirtualShotHold(intent: ShotIntent): void {
+    this.beginShotHold(intent);
+    this.queueShot(intent);
+  }
+
+  public releaseVirtualShotHold(intent: ShotIntent, aimSwipeX?: number): void {
+    if (aimSwipeX !== undefined && Math.abs(aimSwipeX) > 0.12) {
+      this.touchAimBiasX = MathUtils.clamp(aimSwipeX, -1, 1);
+      this.hasTouchAimOverride = true;
+    }
+    this.endShotHold(intent);
+  }
+
+  public cancelHeldShot(): void {
+    this.heldShotIntent = null;
+    this.heldShotDuration = 0;
+    this.shotReleasedQueued = null;
+    this.heldPointerButton = null;
+    this.heldKeyCode = null;
+    this.heldGpButton = null;
+  }
+
   public triggerVirtualLunge(): void {
     this.lungeDashQueued = true;
   }
+
+  private beginShotHold(intent: ShotIntent): void {
+    this.heldShotIntent = intent;
+    this.heldShotDuration = 0;
+    this.shotReleasedQueued = null;
+  }
+
+  private endShotHold(intent: ShotIntent): void {
+    if (this.heldShotIntent !== intent) return;
+    this.shotReleasedQueued = { intent, heldSec: this.heldShotDuration };
+    this.heldShotIntent = null;
+    this.heldShotDuration = 0;
+    this.heldPointerButton = null;
+    this.heldKeyCode = null;
+    this.heldGpButton = null;
+  }
+
+  private handleWindowBlur = (): void => {
+    this.keys.clear();
+    this.cancelHeldShot();
+  };
 
   private queueShot(intent: ShotIntent): void {
     this.bufferedShot = intent;
@@ -185,13 +243,26 @@ export class InputManager {
     // Ignore UI button/panel/touch-control/replay-deck interactions
     if ((e.target as HTMLElement)?.closest('button, input, select, label, .touch-controls, .panel, .replay-deck')) return;
     if (e.button === 0) {
+      this.heldPointerButton = 0;
+      this.beginShotHold('clear_lift');
       this.queueShot('clear_lift');
     } else if (e.button === 2) {
+      this.heldPointerButton = 2;
+      this.beginShotHold('smash_drive');
       this.queueShot('smash_drive');
     } else if (e.button === 1) {
       e.preventDefault();
+      this.heldPointerButton = 1;
+      this.beginShotHold('drop_net');
       this.queueShot('drop_net');
     }
+  };
+
+  private handlePointerUp = (e: PointerEvent): void => {
+    if (this.heldPointerButton === null || e.button !== this.heldPointerButton) return;
+    const intent: ShotIntent =
+      e.button === 0 ? 'clear_lift' : e.button === 2 ? 'smash_drive' : 'drop_net';
+    this.endShotHold(intent);
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
@@ -201,11 +272,21 @@ export class InputManager {
         e.preventDefault();
         this.lungeDashQueued = true;
       } else if (code === 'KeyJ') {
+        this.heldKeyCode = code;
+        this.beginShotHold('clear_lift');
         this.queueShot('clear_lift');
       } else if (code === 'KeyK') {
+        this.heldKeyCode = code;
+        this.beginShotHold('smash_drive');
         this.queueShot('smash_drive');
       } else if (code === 'KeyL' || code === 'KeyQ') {
+        this.heldKeyCode = code;
+        this.beginShotHold('drop_net');
         this.queueShot('drop_net');
+      } else if (code === 'KeyE') {
+        this.heldKeyCode = code;
+        this.beginShotHold('smart_hit');
+        this.queueShot('smart_hit');
       } else if (code === 'KeyV') {
         this.cycleCameraQueued = true;
       } else if (code === 'KeyT') {
@@ -250,6 +331,9 @@ export class InputManager {
 
   private handleKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+    if (this.heldKeyCode === e.code && this.heldShotIntent) {
+      this.endShotHold(this.heldShotIntent);
+    }
   };
 
   public poll(realDt: number, camera: Camera): InputFrame {
@@ -289,9 +373,19 @@ export class InputManager {
         return cur && !prev;
       };
 
-      if (justPressed(0)) this.queueShot('clear_lift'); // A / Cross
-      if (justPressed(2)) this.queueShot('smash_drive'); // X / Square
-      if (justPressed(1)) this.queueShot('drop_net'); // B / Circle
+      const justReleased = (idx: number): boolean => {
+        const cur = Boolean(gp.buttons[idx]?.pressed);
+        const prev = Boolean(this.prevGpButtons[idx]);
+        return !cur && prev;
+      };
+
+      if (justPressed(0)) { this.heldGpButton = 0; this.beginShotHold('clear_lift'); this.queueShot('clear_lift'); } // A / Cross
+      if (justPressed(2)) { this.heldGpButton = 2; this.beginShotHold('smash_drive'); this.queueShot('smash_drive'); } // X / Square
+      if (justPressed(1)) { this.heldGpButton = 1; this.beginShotHold('drop_net'); this.queueShot('drop_net'); } // B / Circle
+      if (justPressed(3)) { this.heldGpButton = 3; this.beginShotHold('smart_hit'); this.queueShot('smart_hit'); } // Y / Triangle
+      if (this.heldGpButton !== null && justReleased(this.heldGpButton) && this.heldShotIntent) {
+        this.endShotHold(this.heldShotIntent);
+      }
       if (justPressed(4) || justPressed(5)) this.lungeDashQueued = true; // LB / RB
       if (justPressed(8)) this.cycleCameraQueued = true; // Back / Select
       if (justPressed(9)) this.togglePauseQueued = true; // Start / Options
@@ -331,6 +425,11 @@ export class InputManager {
       }
     }
 
+    // Advance hold-to-charge timer
+    if (this.heldShotIntent) {
+      this.heldShotDuration = Math.min(1.5, this.heldShotDuration + realDt);
+    }
+
     // Decay shot buffer
     let shotAction: ShotIntent | null = null;
     let shotBufferExpired: ShotIntent | null = null;
@@ -343,6 +442,9 @@ export class InputManager {
       }
     }
 
+    const shotReleased = this.shotReleasedQueued;
+    this.shotReleasedQueued = null;
+
     const frame: InputFrame = {
       moveX,
       moveZ,
@@ -350,6 +452,9 @@ export class InputManager {
       aimActive: true,
       shotAction,
       shotBufferExpired,
+      heldShotIntent: this.heldShotIntent,
+      heldShotDuration: this.heldShotDuration,
+      shotReleased,
       lungeDashPressed: this.lungeDashQueued,
       cycleCameraPressed: this.cycleCameraQueued,
       toggleSlowMoPressed: this.toggleSlowMoQueued,
