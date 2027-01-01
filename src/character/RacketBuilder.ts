@@ -16,12 +16,19 @@ import {
   Vector3,
 } from 'three';
 
+export interface RacketPalette {
+  frameColor: string;
+  tipColor: string;
+  gripColor: string;
+}
+
 export interface RacketAssembly {
   root: Group;
   handlePivot: Group;
   headPoint: Group;
   tipPoint: Group;
   throatPoint: Group;
+  setPalette: (palette: RacketPalette) => void;
 }
 
 function createStringBedTexture(): CanvasTexture {
@@ -145,10 +152,13 @@ export function buildDetailedRacket(isOpponent = false): RacketAssembly {
   handlePivot.add(frame);
 
   // Bright 12 o'clock tip accent for whip arc & pronation readability
-  const tipAccent = new Mesh(
-    new BoxGeometry(0.014, 0.016, 0.05),
-    new MeshStandardMaterial({ color: '#facc15', emissive: '#ca8a04', emissiveIntensity: 0.35, roughness: 0.3 })
-  );
+  const tipAccentMat = new MeshStandardMaterial({
+    color: '#facc15',
+    emissive: '#ca8a04',
+    emissiveIntensity: 0.35,
+    roughness: 0.3,
+  });
+  const tipAccent = new Mesh(new BoxGeometry(0.014, 0.016, 0.05), tipAccentMat);
   tipAccent.position.set(0, 0.684, 0);
   handlePivot.add(tipAccent);
 
@@ -179,7 +189,14 @@ export function buildDetailedRacket(isOpponent = false): RacketAssembly {
   throatPoint.position.set(0, 0.425, 0);
   handlePivot.add(throatPoint);
 
-  return { root, handlePivot, headPoint, tipPoint, throatPoint };
+  const setPalette = (palette: RacketPalette): void => {
+    frameMat.color.set(palette.frameColor);
+    tipAccentMat.color.set(palette.tipColor);
+    tipAccentMat.emissive.set(palette.tipColor).multiplyScalar(0.58);
+    gripMat.color.set(palette.gripColor);
+  };
+
+  return { root, handlePivot, headPoint, tipPoint, throatPoint, setPalette };
 }
 
 const TRAIL_SEGMENTS = 18;

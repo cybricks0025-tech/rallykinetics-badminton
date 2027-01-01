@@ -39,6 +39,11 @@ import {
 } from './RigAdapter.ts';
 import { sampleRecordedPoseClip } from './VideoPoseTracker.ts';
 import type { ServeBounds, ServeBox } from '../game/BwfRules.ts';
+import {
+  PLAYER_ARCHETYPES,
+  type PlayerArchetypeId,
+  type PlayerArchetypeSpec,
+} from '../game/PlayerArchetypes.ts';
 import { StaminaController } from '../game/StaminaSystem.ts';
 import {
   PREP_POSES,
@@ -158,6 +163,7 @@ export class PlayerController {
   private strokePeakRacketSpeedMs = 0;
   private rallyActive = true;
   private rallyShotCount = 0;
+  private archetype: PlayerArchetypeSpec | null = null;
 
   private squeakCooldown = 0;
   private currentPrepPose: SkeletonPose | null = null;
@@ -202,8 +208,22 @@ export class PlayerController {
         this.rig.bindLocomotionClip(b.slot, b.clipName, b.speedScale);
       }
     }
+    if (this.archetype) {
+      this.rig.setAppearance?.(this.archetype.appearance);
+    }
     const gripState = this.grip.update(1.0, this.currentPose.fingerSqueeze);
     this.rig.applyPose(this.currentPose, gripState, 0.016);
+  }
+
+  public setArchetype(id: PlayerArchetypeId): void {
+    const spec = PLAYER_ARCHETYPES[id];
+    this.archetype = spec;
+    this.stamina.setDrainScale(spec.staminaDrainScale);
+    this.rig.setAppearance?.(spec.appearance);
+  }
+
+  public getArchetype(): PlayerArchetypeSpec | null {
+    return this.archetype;
   }
 
   public restoreBuiltInRig(): void {
@@ -444,10 +464,11 @@ export class PlayerController {
       dz /= len;
     }
     const mods = this.stamina.getModifiers();
+    const archLunge = this.archetype?.lungeSpeedScale ?? 1.0;
     this.stamina.consumeBurst('lunge');
     this.footwork.triggerBurstLunge(dx, dz);
-    this.velocity.x = dx * PLAYER.LUNGE_SPEED * 1.12 * mods.lungeSpeedScale;
-    this.velocity.z = dz * PLAYER.LUNGE_SPEED * 1.12 * mods.lungeSpeedScale;
+    this.velocity.x = dx * PLAYER.LUNGE_SPEED * 1.12 * mods.lungeSpeedScale * archLunge;
+    this.velocity.z = dz * PLAYER.LUNGE_SPEED * 1.12 * mods.lungeSpeedScale * archLunge;
     if (this.squeakCooldown <= 0) {
       this.onShoeSqueak();
       this.squeakCooldown = 0.55;
@@ -526,9 +547,10 @@ export class PlayerController {
     const ringProgress = MathUtils.clamp(1 - timingDeltaSec / 0.95, 0, 1.25);
 
     let state: SweetSpotReadout['state'] = 'approaching';
-    if (timingDeltaSec < -0.075) {
+    const sweetWin = 0.068 * (this.archetype?.sweetSpotWindowScale ?? 1.0);
+    if (timingDeltaSec < -Math.max(0.075, sweetWin + 0.008)) {
       state = 'late';
-    } else if (Math.abs(timingDeltaSec) <= 0.068 && distToOpt <= 1.15) {
+    } else if (Math.abs(timingDeltaSec) <= sweetWin && distToOpt <= 1.15) {
       const isForehandOverhead =
         optimalPoint.y >= 2.02 && optimalPoint.x - this.position.x >= -0.22;
       state = isForehandOverhead ? 'super_smash' : 'sweet_spot';
@@ -972,13 +994,14 @@ export class PlayerController {
 
     // Super Smash promotion when striking a forehand overhead smash inside the golden sweet-spot window
     let isSuperSmash = false;
+    const sweetWin = 0.068 * (this.archetype?.sweetSpotWindowScale ?? 1.0);
     if (
       this.sweetSpotEnabled &&
       shotType === 'smash' &&
       !isBackhand &&
       (heightY >= 2.02 || ss?.state === 'super_smash') &&
       quality === 'perfect' &&
-      Math.abs(timingDeltaSec) <= 0.068 &&
+      Math.abs(timingDeltaSec) <= sweetWin &&
       distXZ <= 1.15 &&
       playerSpeedMs <= 4.1
     ) {
@@ -1174,6 +1197,8 @@ export class PlayerController {
     const normZ = inputLen > 1 ? moveZ / inputLen : moveZ;
 
     const stamMods = this.stamina.getModifiers();
+    const archSpeed = this.archetype?.speedScale ?? 1.0;
+    const archAccel = this.archetype?.accelScale ?? 1.0;
     const recoveryFactor = this.recoveryTimer > 0 ? MathUtils.lerp(1.0, 0.68, this.recoveryTimer / 0.24) : 1.0;
     const maxSpeed =
       (this.footwork.hasSplitBoost() || this.footwork.isLunging()
@@ -1181,7 +1206,8 @@ export class PlayerController {
         : PLAYER.BASE_SPEED) *
       (this.activeStroke ? 0.55 : 1.0) *
       recoveryFactor *
-      stamMods.speedScale;
+      stamMods.speedScale *
+      archSpeed;
     const pulse =
       inputLen > 0.05 && !this.activeStroke && !this.footwork.isLunging()
         ? this.footwork.getSpeedPulseMultiplier()
@@ -1194,7 +1220,7 @@ export class PlayerController {
     const accelRate = this.footwork.isLunging()
       ? 6.5 // carry burst lunge momentum briefly into braking plant
       : inputLen > 0.05
-        ? PLAYER.ACCEL * stamMods.accelScale
+        ? PLAYER.ACCEL * stamMods.accelScale * archAccel
         : PLAYER.DECEL;
     this.velocity.x = MathUtils.lerp(this.velocity.x, targetVx, Math.min(1, accelRate * dt));
     this.velocity.z = MathUtils.lerp(this.velocity.z, targetVz, Math.min(1, accelRate * dt));
@@ -1587,7 +1613,8 @@ export class PlayerController {
           this.prevShuttlePos,
           shuttle.position,
           dt,
-          -1
+          -1,
+          this.archetype?.sweetSpotRadiusScale ?? 1.0
         );
         if (swept) {
           this.strokeU = Math.max(this.strokeU, impactTarget - 0.012);
@@ -1618,6 +1645,7 @@ export class PlayerController {
             isSuperSmash: this.pendingIsSuperSmash,
             isBackhandOverhead: this.pendingIsBackhandOverhead,
             isDiving: this.isDiving,
+            sweetRhoScale: this.archetype?.sweetSpotRadiusScale ?? 1.0,
           }
         );
         this.impactPending = false;
@@ -1691,6 +1719,7 @@ export class PlayerController {
       contactU: contact?.u,
       contactV: contact?.v,
       fatigue01: this.stamina.getModifiers().fatiguePressure,
+      smashPowerScale: this.archetype?.smashPowerScale,
     };
 
     const solved = solveShotVelocity(

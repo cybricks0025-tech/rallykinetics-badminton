@@ -43,6 +43,8 @@ export interface ShotRealismContext {
   contactV?: number;
   /** Normalized fatigue pressure [0..1] from stamina depletion (0 = fresh) */
   fatigue01?: number;
+  /** Optional player archetype smash velocity multiplier (default 1.0) */
+  smashPowerScale?: number;
   /** Deterministic noise in [-1, 1] for tests; falls back to Math.random() * 2 - 1 */
   rngElev?: number;
   rngYaw?: number;
@@ -231,14 +233,16 @@ export function solveShotVelocity(
 
     if (shotType === 'smash') {
       const isSuper = Boolean(realism?.isSuperSmash);
+      const pScale = realism?.smashPowerScale ?? 1.0;
       // Super Smash launches into authentic BWF peak velocity (367–414 km/h) with razor-tight net margin
       const heightBonus = isSuper
         ? Math.max(0, Math.min(13, (startPos.y - 2.15) * 14))
         : Math.max(-5, Math.min(10, (startPos.y - 2.15) * 8));
-      const baseSpeed = isSuper
+      const baseSpeed = (isSuper
         ? 102 + heightBonus
-        : ((isJumpSmash ? 92 : 82) + heightBonus) * mod.speedScale;
-      bestSpeed = Math.min(isSuper ? 115 : 106, Math.max(66, baseSpeed));
+        : ((isJumpSmash ? 92 : 82) + heightBonus) * mod.speedScale) * pScale;
+      const maxCap = isSuper ? Math.min(122, 115 * pScale) : Math.min(112, 106 * pScale);
+      bestSpeed = Math.min(maxCap, Math.max(64, baseSpeed));
       const smashNetMargin = isSuper ? 0.065 : profile.netMargin;
 
       let eLow = (-20 * Math.PI) / 180;

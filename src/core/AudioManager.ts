@@ -679,6 +679,49 @@ export class AudioManager {
     });
   }
 
+  public playSideSwitchChime(isDecidingInterval = false): void {
+    this.withRunningContext(isDecidingInterval ? 'sideSwitchDeciding' : 'sideSwitch', (ctx, out) => {
+      const now = ctx.currentTime;
+      const notes = isDecidingInterval
+        ? [
+            { f: 659.25, t: 0, dur: 0.24 },
+            { f: 830.61, t: 0.11, dur: 0.26 },
+            { f: 987.77, t: 0.22, dur: 0.36 },
+          ]
+        : [
+            { f: 659.25, t: 0, dur: 0.26 },
+            { f: 880.0, t: 0.14, dur: 0.36 },
+          ];
+      for (const n of notes) {
+        const t0 = now + n.t;
+        const osc = ctx.createOscillator();
+        const over = ctx.createOscillator();
+        const g = ctx.createGain();
+        const gOver = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(n.f, t0);
+        over.type = 'triangle';
+        over.frequency.setValueAtTime(n.f * 2, t0);
+        g.gain.setValueAtTime(0.001, t0);
+        g.gain.linearRampToValueAtTime(0.15, t0 + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.001, t0 + n.dur);
+        gOver.gain.setValueAtTime(0.001, t0);
+        gOver.gain.linearRampToValueAtTime(0.042, t0 + 0.012);
+        gOver.gain.exponentialRampToValueAtTime(0.001, t0 + n.dur * 0.65);
+        osc.connect(g).connect(out);
+        over.connect(gOver).connect(out);
+        if (this.reverbNode) {
+          g.connect(this.reverbNode);
+          gOver.connect(this.reverbNode);
+        }
+        osc.start(t0);
+        over.start(t0);
+        osc.stop(t0 + n.dur + 0.03);
+        over.stop(t0 + n.dur + 0.03);
+      }
+    });
+  }
+
   public playMatchFanfare(playerWon: boolean): void {
     this.withRunningContext(playerWon ? 'matchWin' : 'matchLose', (ctx, out) => {
       const now = ctx.currentTime;

@@ -51,8 +51,20 @@ export interface LocomotionMocapBinding {
   speedScale: number;
 }
 
+export interface RigAppearancePalette {
+  frameColor: string;
+  tipColor: string;
+  gripColor: string;
+  bandColor: string;
+  jerseyTop: string;
+  jerseyMid: string;
+  jerseyAccent: string;
+  shoeColor: string;
+}
+
 export interface ICharacterRig {
   readonly root: Group;
+  setAppearance?(palette: RigAppearancePalette): void;
   applyPose(
     pose: SkeletonPose,
     grip: GripVisualState,

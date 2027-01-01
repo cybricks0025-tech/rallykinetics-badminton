@@ -4,12 +4,15 @@ import {
   AnimationMixer,
   Bone,
   Box3,
+  CylinderGeometry,
   Euler,
   Group,
   LoopOnce,
   LoopRepeat,
   MathUtils,
   Matrix4,
+  Mesh,
+  MeshStandardMaterial,
   Object3D,
   Quaternion,
   Scene,
@@ -35,6 +38,7 @@ import type {
   LegIKFrame,
   LocomotionMocapBinding,
   LocomotionSlot,
+  RigAppearancePalette,
 } from './RigAdapter.ts';
 
 export type HumanoidBoneKey =
@@ -393,6 +397,7 @@ export class GlbHumanoidRig implements ICharacterRig {
 
   private readonly racket: RacketAssembly;
   private readonly racketMount = new Group();
+  private readonly bandMat: MeshStandardMaterial;
 
   private activeAction: AnimationAction | null = null;
   private activeClipTimer = 0;
@@ -491,12 +496,42 @@ export class GlbHumanoidRig implements ICharacterRig {
 
     // Build shared detailed badminton racket & calibrate canonical T/A-pose rest orientation
     this.racket = buildDetailedRacket(isOpponent);
+    this.bandMat = new MeshStandardMaterial({
+      color: isOpponent ? '#f97316' : '#0ea5e9',
+      roughness: 0.72,
+      metalness: 0.05,
+    });
     this.racketMount.add(this.racket.root);
     const handBone = this.bones.rHand ?? this.bones.rForearm;
     if (handBone) {
       handBone.add(this.racketMount);
     } else {
       this.facingPivot.add(this.racketMount);
+    }
+
+    // Subtle athletic wristbands & patellar knee strap on the player avatar for archetype identity
+    if (!isOpponent) {
+      const upAxis = new Vector3(0, 1, 0);
+      const attachBand = (
+        parent: Bone | undefined,
+        child: Bone | undefined,
+        frac: number,
+        radiusTop: number,
+        radiusBot: number,
+        height: number
+      ) => {
+        if (!parent || !child) return;
+        const dir = child.position.clone();
+        if (dir.lengthSq() < 1e-5) return;
+        const mesh = new Mesh(new CylinderGeometry(radiusTop, radiusBot, height, 14), this.bandMat);
+        mesh.position.copy(dir).multiplyScalar(frac);
+        mesh.quaternion.setFromUnitVectors(upAxis, dir.normalize());
+        mesh.castShadow = true;
+        parent.add(mesh);
+      };
+      attachBand(this.bones.rForearm, this.bones.rHand, 0.78, 0.036, 0.039, 0.056);
+      attachBand(this.bones.lForearm, this.bones.lHand, 0.78, 0.036, 0.039, 0.056);
+      attachBand(this.bones.rShin, this.bones.rFoot, 0.14, 0.058, 0.055, 0.034);
     }
 
     this.calibrateCanonicalRestPose();
@@ -1605,6 +1640,15 @@ export class GlbHumanoidRig implements ICharacterRig {
   public getRacketWorldPoint(out: Vector3): Vector3 {
     this.racket.headPoint.getWorldPosition(out);
     return out;
+  }
+
+  public setAppearance(palette: RigAppearancePalette): void {
+    this.racket.setPalette({
+      frameColor: palette.frameColor,
+      tipColor: palette.tipColor,
+      gripColor: palette.gripColor,
+    });
+    this.bandMat.color.set(palette.bandColor);
   }
 
   public setVisible(visible: boolean): void {

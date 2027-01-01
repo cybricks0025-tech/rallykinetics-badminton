@@ -19,6 +19,11 @@ import { AI_DIFFICULTIES, AI_STYLES, type AiDifficultyId, type AiStyleId } from 
 import { AutoDemoPilot } from './game/AutoDemoPilot.ts';
 import { HudController, type PoseLabCamPreset, type PoseLabSelection } from './game/HudController.ts';
 import { MatchController } from './game/MatchController.ts';
+import {
+  PLAYER_ARCHETYPES,
+  type PlayerArchetypeId,
+  isValidPlayerArchetype,
+} from './game/PlayerArchetypes.ts';
 import { ReplaySystem } from './game/ReplaySystem.ts';
 
 const getViewportSize = () => {
@@ -381,11 +386,32 @@ const toggleAutoDemo = () => {
 
 const AI_STYLE_PREF_KEY = 'rallykinetics.aiStyle';
 const AI_DIFF_PREF_KEY = 'rallykinetics.aiDifficulty';
+const PLAYER_ARCH_PREF_KEY = 'rallykinetics.playerArchetype';
 
 const isValidAiStyle = (v: string | null): v is AiStyleId =>
   v === 'aggressive' || v === 'defensive' || v === 'net_control';
 const isValidAiDiff = (v: string | null): v is AiDifficultyId =>
   v === 'easy' || v === 'standard' || v === 'pro';
+
+const applyPlayerArchetype = (
+  id: PlayerArchetypeId,
+  persist = true,
+  toast = false
+) => {
+  player.setArchetype(id);
+  hud.setPlayerArchetype(id);
+  if (persist) {
+    try {
+      localStorage.setItem(PLAYER_ARCH_PREF_KEY, id);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  if (toast) {
+    const spec = PLAYER_ARCHETYPES[id];
+    hud.showToast(`我方選手：${spec.label}`, `${spec.tagline} · ${spec.description}`, 'info');
+  }
+};
 
 const applyAiProfile = (
   style: AiStyleId,
@@ -723,10 +749,14 @@ hud = new HudController({
     hud.setMocapPanelOpen(false);
     syncTouchSuppression();
   },
-  onSelectPreset: (preset) => void loadBundledAthlete(preset, 'player'),
+  onSelectPreset: (preset) => {
+    hud.setRigPresetActive(preset);
+    void loadBundledAthlete(preset, 'player');
+  },
   onImportGlbModel: (file) => void handleImportGlbModel(file),
   onRestoreBuiltInRig: () => {
     player.restoreBuiltInRig();
+    hud.setRigPresetActive('builtin');
     hud.setMocapRigStatus('目前使用：內建雕塑運動員（雙腳 2-Bone IK 貼地鎖定）');
     hud.setMocapClipOptions(player.getAllAvailableClipNames());
     hud.setMocapBindingsList(player.getMocapBindings());
@@ -819,6 +849,24 @@ hud = new HudController({
     const { style } = match.getAiProfile();
     applyAiProfile(style, difficulty, true, true);
   },
+  onSelectPlayerArchetype: (id) => {
+    applyPlayerArchetype(id, true, true);
+  },
+  onSelectRigPreset: (preset) => {
+    hud.setRigPresetActive(preset);
+    if (preset === 'builtin') {
+      player.restoreBuiltInRig();
+      hud.setMocapRigStatus('目前使用：內建雕塑運動員（雙腳 2-Bone IK 貼地鎖定）');
+      hud.showToast('已切換為內建球衣模型', '支援完整球衣與球鞋配色切換', 'info');
+    } else {
+      void loadBundledAthlete(preset, 'player');
+      hud.showToast(
+        preset === 'male' ? '正在載入男選手模型' : '正在載入女選手模型',
+        '保留目前選手原型能力與專屬裝備配色',
+        'info'
+      );
+    }
+  },
   onToggleMatchStats: toggleMatchStats,
   onCloseMatchStats: () => setMatchStatsOpen(false),
 });
@@ -860,9 +908,11 @@ match = new MatchController(
     } else if (reason === 'new_game') {
       player.stamina.restoreFullForNewGame();
       cameraRig.triggerSideSwitchSweep(endsSwapped);
+      audio.playSideSwitchChime(false);
     } else if (reason === 'deciding_interval') {
       player.recoverBetweenPoints(40);
       cameraRig.triggerSideSwitchSweep(endsSwapped);
+      audio.playSideSwitchChime(true);
     }
   }
 );
@@ -908,6 +958,17 @@ try {
   // Ignore storage errors
 }
 applyAiProfile(initialAiStyle, initialAiDiff, false, false);
+
+// Initialize player archetype profile (default defensive_rally)
+let initialArchetype: PlayerArchetypeId = 'defensive_rally';
+try {
+  const savedArch = localStorage.getItem(PLAYER_ARCH_PREF_KEY);
+  if (isValidPlayerArchetype(savedArch)) initialArchetype = savedArch;
+} catch {
+  // Ignore storage errors
+}
+applyPlayerArchetype(initialArchetype, false, false);
+hud.setRigPresetActive('male');
 
 // Auto-load bundled Ready Player Me skinned athletes + 2D locomotion mocap blend space
 void loadBundledAthlete('male', 'player');
@@ -1250,6 +1311,14 @@ requestAnimationFrame(animate);
   getAiProfile() {
     return match.getAiProfile();
   },
+  setPlayerArchetype(id: PlayerArchetypeId) {
+    if (isValidPlayerArchetype(id)) {
+      applyPlayerArchetype(id, false, true);
+    }
+  },
+  getPlayerArchetype() {
+    return player.getArchetype();
+  },
   getStaminaState() {
     return {
       player: player.stamina.getSnapshot(),
@@ -1277,6 +1346,7 @@ requestAnimationFrame(animate);
     match.rules.stats.sideSwitchCount = match.rules.sideSwitchCount;
     courtRefs.setCourtEndsSwapped(next);
     cameraRig.triggerSideSwitchSweep(next);
+    audio.playSideSwitchChime(reason === 'deciding_interval');
     if (reason === 'new_game') {
       player.stamina.restoreFullForNewGame();
     } else {

@@ -23,7 +23,7 @@ import {
 import { type GripVisualState } from './GripSystem.ts';
 import { computeClampedHipDrop, LEG_IK, solveTwoBoneLegIK } from './LegIKSolver.ts';
 import { buildDetailedRacket, type RacketAssembly } from './RacketBuilder.ts';
-import { type ICharacterRig, type LegIKFrame } from './RigAdapter.ts';
+import { type ICharacterRig, type LegIKFrame, type RigAppearancePalette } from './RigAdapter.ts';
 
 export type Vec3Tuple = [number, number, number];
 
@@ -52,7 +52,7 @@ export interface SkeletonPose {
   leftHandPinch?: number; // 0 = relaxed athletic semi-curl, 1 = thumb+index shuttle pinch (serve hold)
 }
 
-function createJerseyTexture(isOpponent: boolean): CanvasTexture {
+function createJerseyTexture(isOpponent: boolean, palette?: RigAppearancePalette): CanvasTexture {
   const width = 512;
   const height = 512;
   const canvas = document.createElement('canvas');
@@ -62,7 +62,11 @@ function createJerseyTexture(isOpponent: boolean): CanvasTexture {
 
   // Vertical tournament athletic gradient
   const grad = ctx.createLinearGradient(0, 0, 0, height);
-  if (isOpponent) {
+  if (palette) {
+    grad.addColorStop(0, palette.jerseyTop);
+    grad.addColorStop(0.55, palette.jerseyMid);
+    grad.addColorStop(1, '#0f172a');
+  } else if (isOpponent) {
     grad.addColorStop(0, '#991b1b');
     grad.addColorStop(0.55, '#dc2626');
     grad.addColorStop(1, '#7f1d1d');
@@ -76,7 +80,7 @@ function createJerseyTexture(isOpponent: boolean): CanvasTexture {
 
   // Subtle diagonal modern speed-mesh stripes
   ctx.save();
-  ctx.strokeStyle = isOpponent ? 'rgba(254, 202, 202, 0.14)' : 'rgba(56, 189, 248, 0.16)';
+  ctx.strokeStyle = isOpponent ? 'rgba(254, 202, 202, 0.14)' : 'rgba(255, 255, 255, 0.14)';
   ctx.lineWidth = 18;
   for (let i = -height; i < width + height; i += 46) {
     ctx.beginPath();
@@ -89,7 +93,7 @@ function createJerseyTexture(isOpponent: boolean): CanvasTexture {
   // Horizontal chest tournament stripe
   ctx.fillStyle = '#f8fafc';
   ctx.fillRect(0, 128, width, 26);
-  ctx.fillStyle = isOpponent ? '#fb923c' : '#38bdf8';
+  ctx.fillStyle = palette ? palette.jerseyAccent : isOpponent ? '#fb923c' : '#38bdf8';
   ctx.fillRect(0, 154, width, 12);
 
   // Back jersey number (cylinder UV wraps seam around +Z/+X; paint on both front/back nicely)
@@ -101,7 +105,7 @@ function createJerseyTexture(isOpponent: boolean): CanvasTexture {
   ctx.fillText(num, width * 0.5, 290);
 
   ctx.font = '700 28px system-ui, sans-serif';
-  ctx.fillStyle = isOpponent ? '#fed7aa' : '#bae6fd';
+  ctx.fillStyle = palette ? palette.jerseyAccent : isOpponent ? '#fed7aa' : '#bae6fd';
   ctx.fillText(isOpponent ? 'RIVAL' : 'TAIWAN', width * 0.5, 206);
 
   const tex = new CanvasTexture(canvas);
@@ -145,6 +149,13 @@ export class HumanoidRig implements ICharacterRig {
   private readonly lToe = new Group();
 
   private readonly scene: Scene;
+  private readonly isOpponent: boolean;
+  private currentJerseyTex: CanvasTexture;
+  private readonly jerseyMat: MeshStandardMaterial;
+  private readonly sleeveMat: MeshStandardMaterial;
+  private readonly accentMat: MeshStandardMaterial;
+  private readonly rShoeMat: MeshStandardMaterial;
+  private readonly lShoeMat: MeshStandardMaterial;
   private readonly standingHipY = 0.94;
   private readonly armDims: ArmIKDimensions = { upperArmLen: 0.30, forearmLen: 0.265 };
   private readonly _worldPos = new Vector3();
@@ -163,18 +174,21 @@ export class HumanoidRig implements ICharacterRig {
 
   constructor(scene: Scene, isOpponent = false) {
     this.scene = scene;
+    this.isOpponent = isOpponent;
 
     const skinMat = new MeshStandardMaterial({ color: '#e6b89c', roughness: 0.62 });
-    const jerseyTex = createJerseyTexture(isOpponent);
+    this.currentJerseyTex = createJerseyTexture(isOpponent);
     const jerseyMat = new MeshStandardMaterial({
-      map: jerseyTex,
+      map: this.currentJerseyTex,
       roughness: 0.58,
       metalness: 0.04,
     });
+    this.jerseyMat = jerseyMat;
     const sleeveMat = new MeshStandardMaterial({
       color: isOpponent ? '#991b1b' : '#1e3a8a',
       roughness: 0.58,
     });
+    this.sleeveMat = sleeveMat;
     const trimMat = new MeshStandardMaterial({
       color: isOpponent ? '#fef2f2' : '#f8fafc',
       roughness: 0.5,
@@ -183,16 +197,19 @@ export class HumanoidRig implements ICharacterRig {
       color: isOpponent ? '#fb923c' : '#38bdf8',
       roughness: 0.45,
     });
+    this.accentMat = accentMat;
     const shortsMat = new MeshStandardMaterial({ color: '#0f172a', roughness: 0.68 });
     const hairMat = new MeshStandardMaterial({ color: '#1b1815', roughness: 0.78 });
     const rShoeMat = new MeshStandardMaterial({
       color: isOpponent ? '#f97316' : '#facc15',
       roughness: 0.42,
     });
+    this.rShoeMat = rShoeMat;
     const lShoeMat = new MeshStandardMaterial({
       color: isOpponent ? '#fb923c' : '#38bdf8',
       roughness: 0.42,
     });
+    this.lShoeMat = lShoeMat;
     const gumSoleMat = new MeshStandardMaterial({ color: '#b45309', roughness: 0.8 });
     const sockMat = new MeshStandardMaterial({ color: '#f8fafc', roughness: 0.72 });
 
@@ -742,6 +759,23 @@ export class HumanoidRig implements ICharacterRig {
   public getRacketWorldPoint(out: Vector3): Vector3 {
     this.racket.headPoint.getWorldPosition(out);
     return out;
+  }
+
+  public setAppearance(palette: RigAppearancePalette): void {
+    const nextTex = createJerseyTexture(this.isOpponent, palette);
+    this.jerseyMat.map = nextTex;
+    this.jerseyMat.needsUpdate = true;
+    this.currentJerseyTex.dispose();
+    this.currentJerseyTex = nextTex;
+    this.sleeveMat.color.set(palette.jerseyTop);
+    this.accentMat.color.set(palette.jerseyAccent);
+    this.rShoeMat.color.set(palette.shoeColor);
+    this.lShoeMat.color.set(palette.jerseyAccent);
+    this.racket.setPalette({
+      frameColor: palette.frameColor,
+      tipColor: palette.tipColor,
+      gripColor: palette.gripColor,
+    });
   }
 
   public setVisible(visible: boolean): void {

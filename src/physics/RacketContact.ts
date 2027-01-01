@@ -38,6 +38,7 @@ export interface ContactTimingBias {
   isSuperSmash?: boolean;
   isBackhandOverhead?: boolean;
   isDiving?: boolean;
+  sweetRhoScale?: number;
 }
 
 /**
@@ -135,8 +136,12 @@ function computeContactSpeedAndAngle(
   return { racketSpeedMs, faceAngleDeg };
 }
 
-function classifyZoneAndRestitution(rho: number): { zone: ContactZone; restitution: number } {
-  if (rho <= RACKET_OVAL.SWEET_RHO) {
+function classifyZoneAndRestitution(
+  rho: number,
+  sweetRhoScale = 1.0
+): { zone: ContactZone; restitution: number } {
+  const sweetLimit = MathUtils.clamp(RACKET_OVAL.SWEET_RHO * sweetRhoScale, 0.34, 0.66);
+  if (rho <= sweetLimit) {
     return {
       zone: 'sweet',
       restitution: MathUtils.clamp(1.0 - 0.24 * rho * rho, 0.76, 1.0),
@@ -164,7 +169,8 @@ export function sweepRacketContact(
   prevBall: Vector3,
   currBall: Vector3,
   dt: number,
-  forwardSignZ: -1 | 1 = -1
+  forwardSignZ: -1 | 1 = -1,
+  sweetRhoScale = 1.0
 ): RacketContactInfo | null {
   // Broadphase relative segment sphere rejection (0.21m covers diagonal oval + cork radius)
   _rel0.subVectors(prevBall, prevRacket.center);
@@ -239,9 +245,10 @@ export function sweepRacketContact(
       dt,
       forwardSignZ
     );
+    const sweetLimit = MathUtils.clamp(RACKET_OVAL.SWEET_RHO * sweetRhoScale, 0.34, 0.66);
     const zone: ContactZone = best.isFrame
       ? 'frame'
-      : best.rho <= RACKET_OVAL.SWEET_RHO
+      : best.rho <= sweetLimit
         ? 'sweet'
         : 'off_center';
     const restitution =
@@ -390,7 +397,7 @@ export function evaluateClosestRacketContact(
     dt,
     forwardSignZ
   );
-  const { zone, restitution } = classifyZoneAndRestitution(rho);
+  const { zone, restitution } = classifyZoneAndRestitution(rho, bias?.sweetRhoScale ?? 1.0);
 
   return {
     zone,

@@ -9,6 +9,7 @@ import { STROKE_LIBRARY, type StrokeId } from '../character/StrokeKinematics.ts'
 import type { RacketContactInfo } from '../physics/RacketContact.ts';
 import { AI_DIFFICULTIES, AI_STYLES, type AiDifficultyId, type AiStyleId } from './AiProfiles.ts';
 import type { BwfScoreSnapshot } from './BwfRules.ts';
+import { PLAYER_ARCHETYPES, type PlayerArchetypeId } from './PlayerArchetypes.ts';
 import type { ReplayFocus, ReplayStateInfo } from './ReplaySystem.ts';
 import type { StaminaMetrics, StaminaSnapshot } from './StaminaSystem.ts';
 
@@ -62,6 +63,8 @@ export interface HudCallbacks {
   onReplayExit?: () => void;
   onSelectAiStyle?: (style: AiStyleId) => void;
   onSelectAiDifficulty?: (difficulty: AiDifficultyId) => void;
+  onSelectPlayerArchetype?: (id: PlayerArchetypeId) => void;
+  onSelectRigPreset?: (preset: 'male' | 'female' | 'builtin') => void;
   onToggleMatchStats?: () => void;
   onCloseMatchStats?: () => void;
 }
@@ -167,6 +170,9 @@ export class HudController {
   private readonly bwfPtsO = document.getElementById('bwf-pts-o')!;
   private readonly labTelemetryPanel = document.getElementById('lab-telemetry-panel')!;
   private readonly btnMatchMode = document.getElementById('btn-match-mode')!;
+  private readonly btnPlayerArchetype = document.getElementById('btn-player-archetype')!;
+  private readonly bwfPlayerArch = document.getElementById('bwf-player-arch')!;
+  private readonly radarSweetEllipse = document.getElementById('radar-sweet-ellipse');
   private readonly btnAiProfile = document.getElementById('btn-ai-profile')!;
   private readonly btnToolsToggle = document.getElementById('btn-tools-toggle')!;
   private readonly toolsDrawer = document.getElementById('tools-drawer')!;
@@ -175,6 +181,9 @@ export class HudController {
   private readonly matchResultOpp = document.getElementById('match-result-opp')!;
   private readonly aiStyleButtons = Array.from(document.querySelectorAll('#ai-style-buttons button'));
   private readonly aiDiffButtons = Array.from(document.querySelectorAll('#ai-diff-buttons button'));
+  private readonly archetypeCards = Array.from(document.querySelectorAll('#player-archetype-cards button'));
+  private readonly modalArchetypeButtons = Array.from(document.querySelectorAll('[data-modal-archetype]'));
+  private readonly rigPresetButtons = Array.from(document.querySelectorAll('[data-rig-preset]'));
   private readonly btnLabTelemetry = document.getElementById('btn-lab-telemetry')!;
   private readonly btnMatchStats = document.getElementById('btn-match-stats')!;
   private readonly matchStatsPanel = document.getElementById('match-stats-panel')!;
@@ -233,18 +242,35 @@ export class HudController {
       });
     }
     this.btnMatchMode.addEventListener('click', () => callbacks.onSelectMode('ai'));
-    this.btnAiProfile.addEventListener('click', () => {
+    const toggleDrawer = () => {
       const hidden = this.toolsDrawer.classList.toggle('hidden');
       this.btnToolsToggle.textContent = hidden ? '訓練 / 工具 ▾' : '訓練 / 工具 ▴';
       this.btnToolsToggle.classList.toggle('active', !hidden);
       this.btnAiProfile.classList.toggle('active', !hidden);
-    });
-    this.btnToolsToggle.addEventListener('click', () => {
-      const hidden = this.toolsDrawer.classList.toggle('hidden');
-      this.btnToolsToggle.textContent = hidden ? '訓練 / 工具 ▾' : '訓練 / 工具 ▴';
-      this.btnToolsToggle.classList.toggle('active', !hidden);
-      this.btnAiProfile.classList.toggle('active', !hidden);
-    });
+      this.btnPlayerArchetype.classList.toggle('active', !hidden);
+    };
+    this.btnPlayerArchetype.addEventListener('click', toggleDrawer);
+    this.bwfPlayerArch.addEventListener('click', toggleDrawer);
+    this.btnAiProfile.addEventListener('click', toggleDrawer);
+    this.btnToolsToggle.addEventListener('click', toggleDrawer);
+    for (const btn of this.archetypeCards) {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-archetype') as PlayerArchetypeId;
+        if (id) callbacks.onSelectPlayerArchetype?.(id);
+      });
+    }
+    for (const btn of this.modalArchetypeButtons) {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-modal-archetype') as PlayerArchetypeId;
+        if (id) callbacks.onSelectPlayerArchetype?.(id);
+      });
+    }
+    for (const btn of this.rigPresetButtons) {
+      btn.addEventListener('click', () => {
+        const preset = btn.getAttribute('data-rig-preset') as 'male' | 'female' | 'builtin';
+        if (preset) callbacks.onSelectRigPreset?.(preset);
+      });
+    }
     for (const btn of this.aiStyleButtons) {
       btn.addEventListener('click', () => {
         const style = btn.getAttribute('data-ai-style') as AiStyleId;
@@ -782,6 +808,29 @@ export class HudController {
     this.bwfOppDiff.className = `bwf-opp-diff diff-${difficulty}`;
     this.btnAiProfile.textContent = `AI：${styleSpec.shortLabel}·${diffSpec.label}`;
     this.matchResultOpp.textContent = `對戰 AI：${styleSpec.label} · ${diffSpec.label}`;
+  }
+
+  public setPlayerArchetype(id: PlayerArchetypeId): void {
+    const spec = PLAYER_ARCHETYPES[id];
+    for (const btn of this.archetypeCards) {
+      btn.classList.toggle('active', btn.getAttribute('data-archetype') === id);
+    }
+    for (const btn of this.modalArchetypeButtons) {
+      btn.classList.toggle('active', btn.getAttribute('data-modal-archetype') === id);
+    }
+    this.btnPlayerArchetype.textContent = `選手：${spec.shortLabel}`;
+    this.bwfPlayerArch.textContent = spec.shortLabel;
+    this.bwfPlayerArch.className = `bwf-player-arch arch-${id}`;
+    if (this.radarSweetEllipse) {
+      this.radarSweetEllipse.setAttribute('rx', (6.7 * spec.sweetSpotRadiusScale).toFixed(2));
+      this.radarSweetEllipse.setAttribute('ry', (9.1 * spec.sweetSpotRadiusScale).toFixed(2));
+    }
+  }
+
+  public setRigPresetActive(preset: 'male' | 'female' | 'builtin'): void {
+    for (const btn of this.rigPresetButtons) {
+      btn.classList.toggle('active', btn.getAttribute('data-rig-preset') === preset);
+    }
   }
 
   public setTouchModeState(enabled: boolean): void {
