@@ -126,14 +126,17 @@ export class PlayerController {
   private readonly guideTarget = new Vector3();
   private readonly diveSlideVel = new Vector3();
   private isDiving = false;
+  private diveSlideScuffPending = false;
   private recoveryTimer = 0;
   private serveBounds: ServeBounds | null = null;
   private isServeReady = false;
   private serveBlend = 0;
 
-  // Post-impact damped wrist/racket recoil spring
+  // Post-impact damped wrist/racket recoil spring + torsional frame-mishit twist spring
   private recoilAngle = 0;
   private recoilVel = 0;
+  private torsionRecoilAngle = 0;
+  private torsionRecoilVel = 0;
 
   // Context-driven continuous body modulation (low lunge, wide stretch, arrival urgency)
   private ctxLowDepth = 0;
@@ -304,7 +307,14 @@ export class PlayerController {
     const gripState = this.grip.update(1.0, this.currentPose.fingerSqueeze);
     this.rig.root.position.copy(this.position);
     this.rig.applyPose(this.currentPose, gripState, 0.016, this.lastLegIK);
-    this.contactShadow.update(this.position.x, this.position.z, this.currentPose.hipOffsetY, true);
+    const isLowDive = this.currentPose.hipOffsetY < -0.35;
+    this.contactShadow.update(
+      this.position.x + (isLowDive ? this.currentPose.hipOffsetX : 0),
+      this.position.z + (isLowDive ? this.currentPose.hipOffsetZ : 0),
+      this.currentPose.hipOffsetY,
+      true,
+      isLowDive ? 1.55 : 1.0
+    );
   }
 
   public setDebugFootwork(kind: FootworkPreviewKind, u: number): void {
@@ -325,18 +335,22 @@ export class PlayerController {
 
   public triggerDebugDive(side: 'fh' | 'bh'): void {
     const strokeId: StrokeId = side === 'fh' ? 'fh_dive_save' : 'bh_dive_save';
-    this.activeStroke = STROKE_LIBRARY[strokeId];
+    const spec = STROKE_LIBRARY[strokeId];
+    this.activeStroke = spec;
     this.strokeU = 0;
+    this.activeStrokeStartU = 0;
+    this.activeStrokeDuration = spec.duration;
     this.impactPending = false;
     this.whooshPending = true;
     this.isDiving = true;
+    this.diveSlideScuffPending = true;
     this.guideActive = false;
     this.pendingShotType = 'lift';
     this.pendingQuality = 'stretch';
     this.pendingIsJump = false;
     this.diveSlideVel.set(side === 'fh' ? 4.4 : -4.4, 0, -0.6);
     this.inertializer.triggerTransition(0.10);
-    this.grip.setTargetGrip(this.activeStroke.grip);
+    this.grip.setTargetGrip(spec.grip);
     this.onShoeSqueak();
   }
 
@@ -378,7 +392,14 @@ export class PlayerController {
     const vz = vel ? vel.z : 0;
     this.rig.updateLocomotion?.(mode, replayDt, isStroking, vx, vz, Math.hypot(vx, vz));
     this.rig.applyPose(pose, gripState, replayDt, legIK);
-    this.contactShadow.update(pos.x, pos.z, pose.hipOffsetY, true);
+    const isLowDive = pose.hipOffsetY < -0.35;
+    this.contactShadow.update(
+      pos.x + (isLowDive ? pose.hipOffsetX : 0),
+      pos.z + (isLowDive ? pose.hipOffsetZ : 0),
+      pose.hipOffsetY,
+      true,
+      isLowDive ? 1.55 : 1.0
+    );
   }
 
   public getPhaseLabel(): string {
@@ -527,9 +548,32 @@ export class PlayerController {
     }
   }
 
-  private triggerImpactRecoil(speedKmh: number): void {
-    const intensity = MathUtils.clamp(speedKmh / 160, 0.45, 2.2);
-    this.recoilVel = -intensity * 3.8;
+  private triggerImpactRecoil(
+    speedKmh: number,
+    contact?: RacketContactInfo,
+    isSuperSmash = false
+  ): void {
+    const intensity = MathUtils.clamp(speedKmh / 155, 0.45, 2.35);
+    if (contact?.zone === 'frame' && !isSuperSmash) {
+      this.recoilVel = -intensity * 2.4;
+      const twistSign = contact.u >= 0 ? 1 : -1;
+      this.torsionRecoilVel = twistSign * MathUtils.clamp(4.6 + intensity * 1.4, 4.5, 7.5);
+    } else if (contact?.zone === 'off_center' && !isSuperSmash) {
+      this.recoilVel = -intensity * 3.2;
+      this.torsionRecoilVel = MathUtils.clamp(contact.u, -1, 1) * 2.6;
+    } else {
+      this.recoilVel = -intensity * (isSuperSmash ? 4.8 : 4.2);
+      this.torsionRecoilVel = 0;
+    }
+  }
+
+  public getRecoilState() {
+    return {
+      recoilAngle: this.recoilAngle,
+      recoilVel: this.recoilVel,
+      torsionRecoilAngle: this.torsionRecoilAngle,
+      torsionRecoilVel: this.torsionRecoilVel,
+    };
   }
 
   public placeAt(x: number, z: number): void {
@@ -546,8 +590,13 @@ export class PlayerController {
     this.prepBlend = 0;
     this.guideActive = false;
     this.isDiving = false;
+    this.diveSlideScuffPending = false;
     this.diveSlideVel.set(0, 0, 0);
     this.recoveryTimer = 0;
+    this.recoilAngle = 0;
+    this.recoilVel = 0;
+    this.torsionRecoilAngle = 0;
+    this.torsionRecoilVel = 0;
     this.legIkBlend = 1.0;
     this.ctxLowDepth = 0;
     this.ctxWideStretch = 0;
@@ -657,6 +706,8 @@ export class PlayerController {
     this.serveBlend = 0;
     this.recoilAngle = 0;
     this.recoilVel = 0;
+    this.torsionRecoilAngle = 0;
+    this.torsionRecoilVel = 0;
     this.position.set(PLAYER.READY_HOME_X, 0, PLAYER.READY_HOME_Z);
     this.velocity.set(0, 0, 0);
     this.activeStroke = null;
@@ -670,6 +721,7 @@ export class PlayerController {
     this.prepBlend = 0;
     this.guideActive = false;
     this.isDiving = false;
+    this.diveSlideScuffPending = false;
     this.diveSlideVel.set(0, 0, 0);
     this.recoveryTimer = 0;
     this.legIkBlend = 1.0;
@@ -771,6 +823,7 @@ export class PlayerController {
       this.impactPending = true;
       this.whooshPending = true;
       this.isDiving = true;
+      this.diveSlideScuffPending = true;
       this.guideActive = false;
       this.pendingIntent = 'clear_lift';
       this.pendingShotType = 'lift';
@@ -1112,6 +1165,10 @@ export class PlayerController {
     }
 
     if (this.isDiving && this.activeStroke) {
+      if (this.diveSlideScuffPending && this.strokeU >= 0.46) {
+        this.diveSlideScuffPending = false;
+        this.onShoeSqueak();
+      }
       if (this.strokeU >= 0.44) {
         this.diveSlideVel.multiplyScalar(Math.exp(-7.5 * dt));
       }
@@ -1234,7 +1291,8 @@ export class PlayerController {
       const impactTarget = this.activeMocapImpactU ?? spec.impactU;
       this.strokeU += dt / Math.max(0.12, clipDuration);
 
-      if (this.whooshPending && this.strokeU >= Math.max(0.20, impactTarget - 0.14)) {
+      const canWhoosh = this.impactPending || !this.hasPlannedImpact;
+      if (this.whooshPending && canWhoosh && this.strokeU >= Math.max(0.18, impactTarget - 0.11)) {
         this.whooshPending = false;
         this.onSwingWhoosh?.(this.pendingShotType);
       }
@@ -1291,19 +1349,30 @@ export class PlayerController {
     const activeLegIK: LegIKFrame | undefined =
       this.legIkBlend > 0.01 ? { ...fwOut.legIK, weight: this.legIkBlend } : undefined;
 
-    // Integrate post-impact damped wrist/racket recoil spring
+    // Integrate post-impact damped wrist/racket recoil spring + torsional frame-mishit spring
     const kRec = 420;
     const cRec = 2 * Math.sqrt(kRec) * 0.62;
     const recDt = Math.min(dt, 1 / 60);
     this.recoilVel += (-kRec * this.recoilAngle - cRec * this.recoilVel) * recDt;
     this.recoilAngle = MathUtils.clamp(this.recoilAngle + this.recoilVel * recDt, -0.22, 0.14);
-    if (Math.abs(this.recoilAngle) > 1e-4) {
+
+    const kTor = 360;
+    const cTor = 2 * Math.sqrt(kTor) * 0.52;
+    this.torsionRecoilVel += (-kTor * this.torsionRecoilAngle - cTor * this.torsionRecoilVel) * recDt;
+    this.torsionRecoilAngle = MathUtils.clamp(
+      this.torsionRecoilAngle + this.torsionRecoilVel * recDt,
+      -0.26,
+      0.26
+    );
+
+    if (Math.abs(this.recoilAngle) > 1e-4 || Math.abs(this.torsionRecoilAngle) > 1e-4) {
       targetPose = {
         ...targetPose,
+        rForearmTwist: targetPose.rForearmTwist + this.torsionRecoilAngle,
         rWristRot: [
           targetPose.rWristRot[0] + this.recoilAngle,
           targetPose.rWristRot[1],
-          targetPose.rWristRot[2],
+          targetPose.rWristRot[2] + this.torsionRecoilAngle * 0.48,
         ],
       };
     }
@@ -1389,7 +1458,12 @@ export class PlayerController {
     }
 
     // C1-continuous Pose Inertialization (zero velocity pops between run/lunge/smash/dive/recover!)
-    const omega = this.activeStroke ? 34 : 18;
+    let omega = 18;
+    if (this.activeStroke) {
+      const impU = this.activeMocapImpactU ?? this.activeStroke.impactU;
+      const inWhipWindow = this.strokeU >= impU - 0.16 && this.strokeU <= impU + 0.14;
+      omega = inWhipWindow ? 54 : 36;
+    }
     this.currentPose = this.inertializer.update(targetPose, dt, omega);
     this.lastLegIK = activeLegIK;
 
@@ -1445,7 +1519,7 @@ export class PlayerController {
         shuttle.active &&
         this.hasPrevHead &&
         this.hasPrevShuttle &&
-        this.strokeU >= impactTarget - 0.09 &&
+        this.strokeU >= impactTarget - 0.045 &&
         this.strokeU < impactTarget
       ) {
         const swept = sweepRacketContact(
@@ -1457,6 +1531,8 @@ export class PlayerController {
           -1
         );
         if (swept) {
+          this.strokeU = Math.max(this.strokeU, impactTarget - 0.012);
+          this.whooshPending = false;
           this.impactPending = false;
           this.guideActive = false;
           this.fireShuttleAtImpact(shuttle, this.activeStroke, swept);
@@ -1501,7 +1577,14 @@ export class PlayerController {
       this.hasPrevShuttle = false;
     }
 
-    this.contactShadow.update(this.position.x, this.position.z, this.currentPose.hipOffsetY, true);
+    const isLowDive = this.currentPose.hipOffsetY < -0.35;
+    this.contactShadow.update(
+      this.position.x + (isLowDive ? this.currentPose.hipOffsetX : 0),
+      this.position.z + (isLowDive ? this.currentPose.hipOffsetZ : 0),
+      this.currentPose.hipOffsetY,
+      true,
+      isLowDive ? 1.55 : 1.0
+    );
   }
 
   private fireShuttleAtImpact(
@@ -1525,7 +1608,9 @@ export class PlayerController {
 
     // Anchor contact strictly within 0.14m of the racket head sweet spot (zero mid-air teleports!)
     this.plannedImpactTarget.copy(headPos);
-    const contactPos = shuttle.position.clone().lerp(headPos, 0.55);
+    const contactPos = contact?.wasSweptHit
+      ? contact.point.clone().lerp(headPos, 0.35)
+      : shuttle.position.clone().lerp(headPos, 0.55);
 
     if (contactPos.distanceTo(headPos) > 0.14) {
       const dir = contactPos.clone().sub(headPos).normalize();
@@ -1558,7 +1643,7 @@ export class PlayerController {
     );
 
     shuttle.launch(contactPos, solved.velocity, 'player', this.pendingShotType);
-    this.triggerImpactRecoil(solved.speedKmh);
+    this.triggerImpactRecoil(solved.speedKmh, contact, this.pendingIsSuperSmash);
 
     const qualityLabel = this.pendingIsSuperSmash
       ? '甜蜜點完美重扣'

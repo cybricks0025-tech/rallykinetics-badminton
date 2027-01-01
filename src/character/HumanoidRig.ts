@@ -652,6 +652,8 @@ export class HumanoidRig implements ICharacterRig {
       minBodyY = Math.min(minBodyY, this._soleCorner.y - 0.12);
       this.chest.getWorldPosition(this._soleCorner);
       minBodyY = Math.min(minBodyY, this._soleCorner.y - 0.14);
+      this.head.getWorldPosition(this._soleCorner);
+      minBodyY = Math.min(minBodyY, this._soleCorner.y - 0.13);
       this.rKnee.getWorldPosition(this._soleCorner);
       minBodyY = Math.min(minBodyY, this._soleCorner.y - 0.06);
       this.lKnee.getWorldPosition(this._soleCorner);

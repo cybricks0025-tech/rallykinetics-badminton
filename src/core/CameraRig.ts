@@ -26,9 +26,13 @@ export class CameraRig {
   private replayEl = 0.22;
   private replayDist = 4.65;
 
-  // Impact micro-shake & FOV punch for tactile smash/drive feel
+  // Impact directional recoil kick & micro-FOV compression for tactile smash/drive/mishit feel
   private kickStrength = 0;
-  private kickTimer = 0;
+  private kickElapsed = 0;
+  private kickDuration = 0.145;
+  private kickDirX = 0;
+  private kickDirZ = -1;
+  private kickStyle: 'punch' | 'jar' = 'punch';
   private fovPunch = 0;
 
   constructor(aspect: number, domElement: HTMLElement) {
@@ -118,10 +122,37 @@ export class CameraRig {
     if (dist !== undefined) this.replayDist = MathUtils.clamp(dist, 1.45, 9.5);
   }
 
-  public triggerImpactKick(intensity: number): void {
-    this.kickStrength = Math.max(this.kickStrength, intensity);
-    this.kickTimer = 0.16;
-    this.fovPunch = Math.max(this.fovPunch, intensity * 2.2);
+  public triggerImpactKick(
+    intensity: number,
+    dirX = 0,
+    dirZ = -1,
+    style: 'punch' | 'jar' = 'punch'
+  ): void {
+    const len = Math.hypot(dirX, dirZ);
+    const nx = len > 1e-4 ? dirX / len : 0;
+    const nz = len > 1e-4 ? dirZ / len : -1;
+    this.kickStrength = Math.max(this.kickStrength * 0.45, intensity);
+    this.kickElapsed = 0;
+    this.kickDuration = style === 'jar' ? 0.115 : 0.145;
+    this.kickDirX = nx;
+    this.kickDirZ = nz;
+    this.kickStyle = style;
+    if (style === 'punch') {
+      const targetPunch = -Math.min(2.5, intensity * 1.65);
+      this.fovPunch = Math.min(this.fovPunch, targetPunch);
+    } else {
+      this.fovPunch = Math.min(0, this.fovPunch * 0.5);
+    }
+  }
+
+  public getKickDebugState() {
+    return {
+      kickStrength: this.kickStrength,
+      kickElapsed: this.kickElapsed,
+      kickDuration: this.kickDuration,
+      fovPunch: this.fovPunch,
+      kickStyle: this.kickStyle,
+    };
   }
 
   public resize(width: number, height: number): void {
@@ -152,10 +183,17 @@ export class CameraRig {
         MathUtils.clamp(playerPos.z - 4.2, -3.5, 1.5)
       );
     } else if (this.mode === 'bwf') {
-      // Dynamic BWF broadcast TV camera with aspect FOV compensation for mobile landscape/portrait
-      const wideComp = aspect > 1.85 ? MathUtils.clamp((aspect - 1.85) * 9, 0, 5.5) : 0;
-      const narrowComp = aspect < 1.35 ? MathUtils.clamp((1.35 - aspect) * 26, 0, 18) : 0;
+      // Dynamic BWF broadcast TV camera with aspect FOV & bottom-clearance compensation for mobile
+      const wideComp = aspect > 1.85 ? MathUtils.clamp((aspect - 1.85) * 10, 0, 7.0) : 0;
+      const narrowComp = aspect < 1.35 ? MathUtils.clamp((1.35 - aspect) * 32, 0, 26) : 0;
       targetFov = 37 + wideComp + narrowComp;
+      const mobilePullBack = aspect > 1.85
+        ? MathUtils.clamp((aspect - 1.85) * 1.4, 0, 0.85)
+        : aspect < 1.25
+          ? MathUtils.clamp((1.25 - aspect) * 2.2, 0, 1.55)
+          : 0;
+      const mobileBottomLiftZ = aspect > 1.85 ? 0.38 : aspect < 1.25 ? 0.55 : 0;
+
       if (this.dynamicBwfFollow) {
         const panX = MathUtils.clamp(playerPos.x * 0.34 + shuttlePos.x * 0.18, -1.35, 1.35);
         const depthShift = Math.tanh((playerPos.z - 3.65) * 0.55);
@@ -163,17 +201,17 @@ export class CameraRig {
         const shuttleLiftY = MathUtils.clamp((shuttlePos.y - 1.3) * 0.14, 0, 0.52);
         this.desiredPos.set(
           panX,
-          5.95 + depthShift * 0.32 - netZoom * 0.42,
-          11.45 + depthShift * 0.75 - netZoom * 1.05
+          5.95 + mobilePullBack * 0.32 + depthShift * 0.32 - netZoom * 0.42,
+          11.45 + mobilePullBack + depthShift * 0.75 - netZoom * 1.05
         );
         this.desiredLook.set(
           panX * 0.55 + shuttlePos.x * 0.08,
           1.02 + shuttleLiftY,
-          -0.42 + depthShift * 0.65
+          -0.42 + mobileBottomLiftZ + depthShift * 0.65
         );
       } else {
-        this.desiredPos.set(0, 6.1, 11.4);
-        this.desiredLook.set(0, 1.05, -0.45);
+        this.desiredPos.set(0, 6.1 + mobilePullBack * 0.32, 11.4 + mobilePullBack);
+        this.desiredLook.set(0, 1.05, -0.45 + mobileBottomLiftZ);
       }
     } else {
       // Biomechanics view: full-body framing when zoomed out, crisp handle close-up when zoomed in!
@@ -203,24 +241,40 @@ export class CameraRig {
 
     let shakeX = 0;
     let shakeY = 0;
-    if (!isPaused && this.kickTimer > 0) {
-      this.kickTimer = Math.max(0, this.kickTimer - realDt);
-      const decay = this.kickTimer / 0.16;
-      const wave = Math.sin(this.kickTimer * 95) * this.kickStrength * decay * 0.045;
-      shakeX = wave * 0.7;
-      shakeY = wave;
-      if (this.kickTimer <= 0) {
+    let shakeZ = 0;
+    if (!isPaused && this.kickStrength > 1e-4 && this.kickElapsed < this.kickDuration) {
+      this.kickElapsed = Math.min(this.kickDuration, this.kickElapsed + realDt);
+      const t = this.kickElapsed / Math.max(1e-4, this.kickDuration);
+      if (this.kickStyle === 'punch') {
+        const env = Math.sin(t * Math.PI) * Math.exp(-t * 3.6);
+        const rebound = 0.24 * Math.sin(t * Math.PI * 3.0) * (1 - t);
+        const amp = this.kickStrength * (env + rebound);
+        shakeX = -this.kickDirX * amp * 0.036;
+        shakeY = -amp * 0.044;
+        shakeZ = this.kickDirZ * amp * 0.026;
+      } else {
+        const chatter = Math.sin(t * Math.PI * 5.5) * Math.exp(-t * 4.2) * this.kickStrength;
+        shakeX = chatter * 0.038;
+        shakeY = -Math.abs(chatter) * 0.016;
+        shakeZ = 0;
+      }
+      if (this.kickElapsed >= this.kickDuration) {
         this.kickStrength = 0;
       }
     }
     if (!isPaused) {
-      this.fovPunch = Math.max(0, this.fovPunch - realDt * 12.5);
+      this.fovPunch = MathUtils.lerp(this.fovPunch, 0, Math.min(1, realDt * 13.5));
+      if (Math.abs(this.fovPunch) < 0.01) this.fovPunch = 0;
     }
 
     const finalFov = targetFov + (isPaused ? 0 : this.fovPunch);
     this.camera.fov = MathUtils.lerp(this.camera.fov, finalFov, Math.min(1, realDt * 10));
     this.camera.updateProjectionMatrix();
-    this.camera.position.set(this.currentPos.x + shakeX, this.currentPos.y + shakeY, this.currentPos.z);
+    this.camera.position.set(
+      this.currentPos.x + shakeX,
+      this.currentPos.y + shakeY,
+      this.currentPos.z + shakeZ
+    );
     this.camera.lookAt(this.currentLook);
   }
 

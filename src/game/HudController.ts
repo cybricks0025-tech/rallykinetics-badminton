@@ -7,6 +7,7 @@ import { type GripInfo } from '../character/GripSystem.ts';
 import { type LocomotionMocapBinding, type LocomotionSlot, type MocapBinding } from '../character/RigAdapter.ts';
 import { STROKE_LIBRARY, type StrokeId } from '../character/StrokeKinematics.ts';
 import type { RacketContactInfo } from '../physics/RacketContact.ts';
+import { AI_DIFFICULTIES, AI_STYLES, type AiDifficultyId, type AiStyleId } from './AiProfiles.ts';
 import type { BwfScoreSnapshot } from './BwfRules.ts';
 import type { ReplayFocus, ReplayStateInfo } from './ReplaySystem.ts';
 
@@ -58,6 +59,8 @@ export interface HudCallbacks {
   onReplayCycleSpeed?: () => void;
   onReplayCycleFocus?: () => void;
   onReplayExit?: () => void;
+  onSelectAiStyle?: (style: AiStyleId) => void;
+  onSelectAiDifficulty?: (difficulty: AiDifficultyId) => void;
 }
 
 export class HudController {
@@ -155,8 +158,14 @@ export class HudController {
   private readonly bwfPtsO = document.getElementById('bwf-pts-o')!;
   private readonly labTelemetryPanel = document.getElementById('lab-telemetry-panel')!;
   private readonly btnMatchMode = document.getElementById('btn-match-mode')!;
+  private readonly btnAiProfile = document.getElementById('btn-ai-profile')!;
   private readonly btnToolsToggle = document.getElementById('btn-tools-toggle')!;
   private readonly toolsDrawer = document.getElementById('tools-drawer')!;
+  private readonly bwfOppName = document.getElementById('bwf-opp-name')!;
+  private readonly bwfOppDiff = document.getElementById('bwf-opp-diff')!;
+  private readonly matchResultOpp = document.getElementById('match-result-opp')!;
+  private readonly aiStyleButtons = Array.from(document.querySelectorAll('#ai-style-buttons button'));
+  private readonly aiDiffButtons = Array.from(document.querySelectorAll('#ai-diff-buttons button'));
   private readonly btnLabTelemetry = document.getElementById('btn-lab-telemetry')!;
   private readonly servePrompt = document.getElementById('hud-serve-prompt')!;
   private readonly serveText = document.getElementById('hud-serve-text')!;
@@ -187,11 +196,30 @@ export class HudController {
       });
     }
     this.btnMatchMode.addEventListener('click', () => callbacks.onSelectMode('ai'));
+    this.btnAiProfile.addEventListener('click', () => {
+      const hidden = this.toolsDrawer.classList.toggle('hidden');
+      this.btnToolsToggle.textContent = hidden ? '訓練 / 工具 ▾' : '訓練 / 工具 ▴';
+      this.btnToolsToggle.classList.toggle('active', !hidden);
+      this.btnAiProfile.classList.toggle('active', !hidden);
+    });
     this.btnToolsToggle.addEventListener('click', () => {
       const hidden = this.toolsDrawer.classList.toggle('hidden');
       this.btnToolsToggle.textContent = hidden ? '訓練 / 工具 ▾' : '訓練 / 工具 ▴';
       this.btnToolsToggle.classList.toggle('active', !hidden);
+      this.btnAiProfile.classList.toggle('active', !hidden);
     });
+    for (const btn of this.aiStyleButtons) {
+      btn.addEventListener('click', () => {
+        const style = btn.getAttribute('data-ai-style') as AiStyleId;
+        if (style) callbacks.onSelectAiStyle?.(style);
+      });
+    }
+    for (const btn of this.aiDiffButtons) {
+      btn.addEventListener('click', () => {
+        const diff = btn.getAttribute('data-ai-diff') as AiDifficultyId;
+        if (diff) callbacks.onSelectAiDifficulty?.(diff);
+      });
+    }
     this.btnLabTelemetry.addEventListener('click', () => {
       this.showLabTelemetryInMatch = !this.showLabTelemetryInMatch;
       this.labTelemetryPanel.classList.toggle('hidden', !this.showLabTelemetryInMatch);
@@ -304,6 +332,13 @@ export class HudController {
     }
   }
 
+  private syncModalOverlayClass(): void {
+    const poseOpen = !this.poseLabPanel.classList.contains('hidden');
+    const mocapOpen = !this.mocapPanel.classList.contains('hidden');
+    const replayOpen = !this.replayDeckEl.classList.contains('hidden');
+    document.body.classList.toggle('overlay-panel-open', poseOpen || mocapOpen || replayOpen);
+  }
+
   public setPoseLabOpen(open: boolean): void {
     this.poseLabPanel.classList.toggle('hidden', !open);
     this.btnPoseLab.classList.toggle('highlight', open);
@@ -311,6 +346,7 @@ export class HudController {
       this.mocapPanel.classList.add('hidden');
       this.btnMocap.classList.remove('highlight');
     }
+    this.syncModalOverlayClass();
   }
 
   public setMocapPanelOpen(open: boolean): void {
@@ -320,6 +356,7 @@ export class HudController {
       this.poseLabPanel.classList.add('hidden');
       this.btnPoseLab.classList.remove('highlight');
     }
+    this.syncModalOverlayClass();
   }
 
   public setMocapRigStatus(text: string): void {
@@ -565,6 +602,7 @@ export class HudController {
     this.btnReplay.textContent = active ? '結束回放 (C)' : '回放 (C)';
     this.replayDeckEl.classList.toggle('hidden', !active);
     this.replayBadgeEl.classList.add('hidden');
+    this.syncModalOverlayClass();
   }
 
   public updateReplayDeck(state: ReplayStateInfo): void {
@@ -586,11 +624,28 @@ export class HudController {
     this.btnAutoDemo.classList.toggle('active', active);
     this.btnAutoDemo.textContent = active ? '停止示範 (U)' : 'AI 示範 (U)';
     this.demoPillEl.classList.toggle('hidden', !active);
+    document.body.classList.toggle('demo-active', active);
   }
 
   public setDynamicCamState(enabled: boolean): void {
     this.btnDynamicCam.classList.toggle('active', enabled);
     this.btnDynamicCam.textContent = enabled ? '動態鏡頭：開' : '動態鏡頭：關';
+  }
+
+  public setAiProfile(style: AiStyleId, difficulty: AiDifficultyId): void {
+    const styleSpec = AI_STYLES[style];
+    const diffSpec = AI_DIFFICULTIES[difficulty];
+    for (const btn of this.aiStyleButtons) {
+      btn.classList.toggle('active', btn.getAttribute('data-ai-style') === style);
+    }
+    for (const btn of this.aiDiffButtons) {
+      btn.classList.toggle('active', btn.getAttribute('data-ai-diff') === difficulty);
+    }
+    this.bwfOppName.textContent = styleSpec.label;
+    this.bwfOppDiff.textContent = diffSpec.label;
+    this.bwfOppDiff.className = `bwf-opp-diff diff-${difficulty}`;
+    this.btnAiProfile.textContent = `AI：${styleSpec.shortLabel}·${diffSpec.label}`;
+    this.matchResultOpp.textContent = `對戰 AI：${styleSpec.label} · ${diffSpec.label}`;
   }
 
   public setTouchModeState(enabled: boolean): void {

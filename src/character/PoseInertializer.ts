@@ -165,13 +165,14 @@ export class PoseInertializer {
       }
     }
 
-    // Advance critically damped tracking spring (2 substeps for unconditional stability up to omega=40)
-    const clampedOmega = MathUtils.clamp(omega, 4, 40);
+    // Advance critically damped tracking spring (adaptive substeps for stability up to omega=64)
+    const clampedOmega = MathUtils.clamp(omega, 4, 64);
     const stiffness = clampedOmega * clampedOmega;
     const damping = 2 * clampedOmega;
-    const subDt = safeDt * 0.5;
+    const substeps = clampedOmega > 40 ? 4 : 2;
+    const subDt = safeDt / substeps;
 
-    for (let s = 0; s < 2; s++) {
+    for (let s = 0; s < substeps; s++) {
       for (let i = 0; i < CHANNEL_COUNT; i++) {
         const err = IS_ANGLE[i]
           ? wrapAngle(this.trackedVal[i] - this.targetVal[i])

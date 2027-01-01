@@ -81,7 +81,13 @@ export interface ICharacterRig {
 
 export interface ContactShadowHandle {
   mesh: Mesh;
-  update: (x: number, z: number, hipOffsetY: number, visible: boolean) => void;
+  update: (
+    x: number,
+    z: number,
+    hipOffsetY: number,
+    visible: boolean,
+    spreadScale?: number
+  ) => void;
 }
 
 /** Grounded soft radial contact shadow that widens and fades cleanly when airborne. */
@@ -112,14 +118,24 @@ export function createContactShadow(scene: Scene): ContactShadowHandle {
 
   return {
     mesh,
-    update(x: number, z: number, hipOffsetY: number, visible: boolean) {
+    update(
+      x: number,
+      z: number,
+      hipOffsetY: number,
+      visible: boolean,
+      spreadScale = 1.0
+    ) {
       mesh.visible = visible;
       if (!visible) return;
       mesh.position.x = x;
       mesh.position.z = z;
       const lift = Math.max(0, hipOffsetY - 0.05);
       const scale = 1.0 + Math.min(0.65, lift * 0.95);
-      mesh.scale.set(scale, scale, 1);
+      mesh.scale.set(
+        scale * spreadScale,
+        scale * Math.min(1.35, 0.85 + spreadScale * 0.15),
+        1
+      );
       mat.opacity = Math.max(0.28, 0.92 - lift * 0.95);
     },
   };

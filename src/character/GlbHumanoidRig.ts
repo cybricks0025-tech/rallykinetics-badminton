@@ -1333,7 +1333,7 @@ export class GlbHumanoidRig implements ICharacterRig {
     this.applyCharWorld('lShin', fkLShin);
     this.applyCharWorld('lFoot', fkLFoot);
 
-    this.clampFeetAboveFloor(true);
+    this.clampFeetAboveFloor(false);
   }
 
   /** Ensures feet, toes (and optionally hips/chest during dives) stay cleanly above the court floor y = 0. */
@@ -1365,6 +1365,59 @@ export class GlbHumanoidRig implements ICharacterRig {
         this.bones.chest.getWorldPosition(this._worldPos);
         minY = Math.min(minY, this._worldPos.y - 0.14);
       }
+      if (this.bones.rShin) {
+        this.bones.rShin.getWorldPosition(this._worldPos);
+        minY = Math.min(minY, this._worldPos.y - 0.065);
+      }
+      if (this.bones.lShin) {
+        this.bones.lShin.getWorldPosition(this._worldPos);
+        minY = Math.min(minY, this._worldPos.y - 0.065);
+      }
+      if (this.bones.head) {
+        this.bones.head.getWorldPosition(this._worldPos);
+        minY = Math.min(minY, this._worldPos.y - 0.13);
+      }
+      if (this.bones.lHand) {
+        this.bones.lHand.getWorldPosition(this._worldPos);
+        minY = Math.min(minY, this._worldPos.y - 0.038);
+      }
+    }
+    if (minY < 0 && this.bones.hips) {
+      const lift = -minY;
+      const m = this.hipsParentInvMat.elements;
+      this.bones.hips.position.x += m[4] * lift;
+      this.bones.hips.position.y += m[5] * lift;
+      this.bones.hips.position.z += m[6] * lift;
+      this.bones.hips.updateMatrixWorld(true);
+    }
+  }
+
+  private clampUpperBodyAboveFloor(): void {
+    this.root.updateMatrixWorld(true);
+    let minY = Infinity;
+    if (this.bones.hips) {
+      this.bones.hips.getWorldPosition(this._worldPos);
+      minY = Math.min(minY, this._worldPos.y - 0.12);
+    }
+    if (this.bones.chest) {
+      this.bones.chest.getWorldPosition(this._worldPos);
+      minY = Math.min(minY, this._worldPos.y - 0.14);
+    }
+    if (this.bones.rShin) {
+      this.bones.rShin.getWorldPosition(this._worldPos);
+      minY = Math.min(minY, this._worldPos.y - 0.065);
+    }
+    if (this.bones.lShin) {
+      this.bones.lShin.getWorldPosition(this._worldPos);
+      minY = Math.min(minY, this._worldPos.y - 0.065);
+    }
+    if (this.bones.head) {
+      this.bones.head.getWorldPosition(this._worldPos);
+      minY = Math.min(minY, this._worldPos.y - 0.13);
+    }
+    if (this.bones.lHand) {
+      this.bones.lHand.getWorldPosition(this._worldPos);
+      minY = Math.min(minY, this._worldPos.y - 0.042);
     }
     if (minY < 0 && this.bones.hips) {
       const lift = -minY;
@@ -1503,6 +1556,9 @@ export class GlbHumanoidRig implements ICharacterRig {
 
     // Upper body (always 1.0 weight): spine, chest, head, clavicles, arms, racket & fingers
     this.applyCanonicalUpperBody(pose, grip, useMocapBlend, armIK);
+    if (!useMocapBlend && (!legIK || legIK.weight < 0.99)) {
+      this.clampUpperBodyAboveFloor();
+    }
   }
 
   public getRacketHeadWorldPosition(): Vector3 {

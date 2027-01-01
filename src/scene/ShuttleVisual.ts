@@ -1,6 +1,7 @@
 import {
   BufferAttribute,
   BufferGeometry,
+  CircleGeometry,
   CylinderGeometry,
   DoubleSide,
   Group,
@@ -15,6 +16,7 @@ import {
   Vector3,
 } from 'three';
 import { type ShotType, type TimingQuality } from '../config/constants.ts';
+import type { ContactZone } from '../physics/RacketContact.ts';
 
 const TRAIL_POINTS = 48;
 const MOTE_COUNT = 8;
@@ -32,10 +34,13 @@ export class ShuttleVisual {
   private readonly _side = new Vector3();
   private readonly _upVec = new Vector3(0, 1, 0);
 
-  // Tasteful broadcast-grade impact ring & micro air-motes (non-flashy)
+  // Tasteful broadcast-grade impact ring, core flash & micro air-motes (non-flashy)
+  private readonly baseScale: number;
   private readonly impactGroup = new Group();
   private readonly impactRing: Mesh;
   private readonly impactRingMat: MeshBasicMaterial;
+  private readonly contactFlash: Mesh;
+  private readonly contactFlashMat: MeshBasicMaterial;
   private readonly impactMotes: Points;
   private readonly impactMoteMat: PointsMaterial;
   private readonly motePositions: Float32Array;
@@ -43,10 +48,23 @@ export class ShuttleVisual {
   private impactTimer = 0;
   private impactDuration = 0.14;
   private impactIsSuper = false;
+  private impactZone: ContactZone = 'sweet';
+  private impactPeakOpacity = 0.34;
+  private impactRingStartScale = 0.38;
+  private impactRingGrow = 0.77;
+  private flashTimer = 0;
+  private flashDuration = 0.045;
+  private flashPeakOpacity = 0;
+  private motePeakOpacity = 0;
+  private activeMoteCount = 0;
+  private corkPulseTimer = 0;
+  private corkPulseDuration = 0.068;
+  private corkPulseStrength = 0;
   private superTrailTimer = 0;
   private hiddenByUi = false;
 
   constructor(scene: Scene, visualScale = 1.55) {
+    this.baseScale = visualScale;
     // Detailed 16-feather shuttlecock oriented so -Y is cork nose (flight forward)
     const corkMat = new MeshStandardMaterial({ color: '#f8fafc', roughness: 0.45 });
     const bandMat = new MeshStandardMaterial({ color: '#10b981', roughness: 0.4 });
@@ -149,7 +167,7 @@ export class ShuttleVisual {
     this.trailMesh.frustumCulled = false;
     scene.add(this.trailMesh);
 
-    // Subtle acoustic air-compression ring + 8 micro feather/air motes (Super Smash only)
+    // Subtle acoustic air-compression ring, contact core flash & micro feather/air motes
     this.impactRingMat = new MeshBasicMaterial({
       color: '#fde68a',
       transparent: true,
@@ -160,10 +178,22 @@ export class ShuttleVisual {
     this.impactRing = new Mesh(new TorusGeometry(0.12, 0.0055, 8, 32), this.impactRingMat);
     this.impactGroup.add(this.impactRing);
 
+    this.contactFlashMat = new MeshBasicMaterial({
+      color: '#f8fafc',
+      transparent: true,
+      opacity: 0,
+      side: DoubleSide,
+      depthWrite: false,
+    });
+    this.contactFlash = new Mesh(new CircleGeometry(0.034, 16), this.contactFlashMat);
+    this.contactFlash.visible = false;
+    this.impactGroup.add(this.contactFlash);
+
     this.motePositions = new Float32Array(MOTE_COUNT * 3);
     this.moteVelocities = new Float32Array(MOTE_COUNT * 3);
     const moteGeo = new BufferGeometry();
     moteGeo.setAttribute('position', new BufferAttribute(this.motePositions, 3));
+    moteGeo.setDrawRange(0, 0);
     this.impactMoteMat = new PointsMaterial({
       color: '#fef9c3',
       size: 0.024,
@@ -189,52 +219,162 @@ export class ShuttleVisual {
     }
   }
 
+  public getImpactState() {
+    return {
+      visible: this.impactGroup.visible,
+      impactTimer: this.impactTimer,
+      corkPulseTimer: this.corkPulseTimer,
+      contactZone: this.impactZone,
+      isSuper: this.impactIsSuper,
+      activeMoteCount: this.activeMoteCount,
+    };
+  }
+
   public triggerImpactBurst(
     pos: Vector3,
     shotType: ShotType,
     quality: TimingQuality,
     launchVel?: Vector3,
-    isSuperSmash = false
+    isSuperSmash = false,
+    contactZone: ContactZone = 'sweet',
+    distanceScale = 1.0
   ): void {
     if (this.hiddenByUi) return;
-    if (!isSuperSmash && quality !== 'perfect') {
-      this.impactGroup.visible = false;
-      this.impactTimer = 0;
-      return;
-    }
-    if (!isSuperSmash && shotType === 'net') {
-      return;
-    }
 
     this.impactGroup.position.copy(pos);
     if (launchVel && launchVel.lengthSq() > 1e-4) {
       _velDir.copy(launchVel).normalize();
       this.impactRing.quaternion.setFromUnitVectors(_zAxis, _velDir);
+      this.contactFlash.quaternion.copy(this.impactRing.quaternion);
     } else {
       _velDir.set(0, 0, -1);
       this.impactRing.quaternion.identity();
+      this.contactFlash.quaternion.identity();
+    }
+    if (contactZone === 'frame' && !isSuperSmash) {
+      this.impactRing.rotateX(0.28);
+      this.impactRing.rotateY(0.22);
     }
 
+    const dScale = Math.max(0.55, Math.min(1.0, distanceScale));
+    const speedMs = launchVel ? launchVel.length() : 25;
+
+    // Brief physically-grounded cork-rebound deformation on launch
+    this.corkPulseDuration = isSuperSmash ? 0.075 : 0.062;
+    this.corkPulseTimer = this.corkPulseDuration;
+    this.corkPulseStrength = Math.min(
+      0.16,
+      Math.max(
+        0.035,
+        (speedMs / 100) * (isSuperSmash ? 0.16 : contactZone === 'frame' ? 0.08 : 0.12)
+      )
+    );
+
     this.impactIsSuper = isSuperSmash;
-    this.impactDuration = isSuperSmash ? 0.19 : 0.11;
-    this.impactTimer = this.impactDuration;
-    this.impactGroup.visible = true;
+    this.impactZone = isSuperSmash ? 'sweet' : contactZone;
+
+    let ringColor = '#f8fafc';
+    let flashColor = '#f8fafc';
+    let moteColor = '#fef9c3';
+    let moteCount = 0;
 
     if (isSuperSmash) {
-      this.impactRingMat.color.set('#fde68a');
-      this.impactRingMat.opacity = 0.68;
-      this.impactRing.scale.setScalar(0.42);
+      ringColor = '#fde68a';
+      this.impactPeakOpacity = 0.66 * dScale;
+      this.impactDuration = 0.18;
+      this.impactRingStartScale = 0.42 * dScale;
+      this.impactRingGrow = 1.42 * dScale;
+      flashColor = '#fef9c3';
+      this.flashPeakOpacity = 0.78 * dScale;
+      this.flashDuration = 0.056;
+      moteColor = '#fef9c3';
+      moteCount = 8;
+      this.motePeakOpacity = 0.72 * dScale;
       this.superTrailTimer = 0.28;
+    } else if (contactZone === 'frame') {
+      ringColor = '#fb923c';
+      this.impactPeakOpacity = 0.48 * dScale;
+      this.impactDuration = 0.115;
+      this.impactRingStartScale = 0.30 * dScale;
+      this.impactRingGrow = 0.68 * dScale;
+      flashColor = '#fdba74';
+      this.flashPeakOpacity = 0.50 * dScale;
+      this.flashDuration = 0.045;
+      moteColor = '#fdba74';
+      moteCount = 4;
+      this.motePeakOpacity = 0.58 * dScale;
+    } else if (contactZone === 'off_center') {
+      ringColor = '#cbd5e1';
+      this.impactPeakOpacity = 0.24 * dScale;
+      this.impactDuration = 0.095;
+      this.impactRingStartScale = 0.30 * dScale;
+      this.impactRingGrow = 0.52 * dScale;
+      flashColor = '#e2e8f0';
+      this.flashPeakOpacity = 0.24 * dScale;
+      this.flashDuration = 0.036;
+      moteCount = 0;
+      this.motePeakOpacity = 0;
+    } else if (shotType === 'smash') {
+      ringColor = '#ffffff';
+      this.impactPeakOpacity = 0.44 * dScale;
+      this.impactDuration = 0.125;
+      this.impactRingStartScale = 0.38 * dScale;
+      this.impactRingGrow = 0.95 * dScale;
+      flashColor = '#ffffff';
+      this.flashPeakOpacity = 0.58 * dScale;
+      this.flashDuration = 0.048;
+      moteColor = '#f8fafc';
+      moteCount = speedMs >= 64 ? 4 : 0;
+      this.motePeakOpacity = 0.54 * dScale;
+    } else if (shotType === 'drop' || shotType === 'net') {
+      ringColor = '#e2e8f0';
+      this.impactPeakOpacity = 0.22 * dScale;
+      this.impactDuration = 0.085;
+      this.impactRingStartScale = 0.20 * dScale;
+      this.impactRingGrow = 0.34 * dScale;
+      flashColor = '#f1f5f9';
+      this.flashPeakOpacity = 0.20 * dScale;
+      this.flashDuration = 0.032;
+      moteCount = 0;
+      this.motePeakOpacity = 0;
+    } else {
+      ringColor = '#f8fafc';
+      this.impactPeakOpacity = (quality === 'perfect' ? 0.32 : 0.24) * dScale;
+      this.impactDuration = 0.105;
+      this.impactRingStartScale = 0.34 * dScale;
+      this.impactRingGrow = 0.70 * dScale;
+      flashColor = '#f8fafc';
+      this.flashPeakOpacity = 0.36 * dScale;
+      this.flashDuration = 0.040;
+      moteCount = 0;
+      this.motePeakOpacity = 0;
+    }
 
-      // Seed 8 subtle air/feather motes expanding gently along the smash cone
+    this.impactTimer = this.impactDuration;
+    this.flashTimer = this.flashDuration;
+    this.activeMoteCount = moteCount;
+    this.impactGroup.visible = true;
+
+    this.impactRingMat.color.set(ringColor);
+    this.impactRingMat.opacity = this.impactPeakOpacity;
+    this.impactRing.scale.setScalar(this.impactRingStartScale);
+
+    this.contactFlashMat.color.set(flashColor);
+    this.contactFlashMat.opacity = this.flashPeakOpacity;
+    this.contactFlash.scale.setScalar(dScale);
+    this.contactFlash.visible = true;
+
+    if (moteCount > 0) {
+      this.impactMoteMat.color.set(moteColor);
       const perpA = new Vector3().crossVectors(_velDir, this._upVec);
       if (perpA.lengthSq() < 1e-4) perpA.set(1, 0, 0);
       else perpA.normalize();
       const perpB = new Vector3().crossVectors(_velDir, perpA).normalize();
-      for (let i = 0; i < MOTE_COUNT; i++) {
-        const ang = (i / MOTE_COUNT) * Math.PI * 2 + Math.random() * 0.3;
-        const radSpeed = 0.85 + Math.random() * 0.55;
-        const fwdSpeed = 0.55 + Math.random() * 0.45;
+      const speedScale = isSuperSmash ? 1.0 : 0.72;
+      for (let i = 0; i < moteCount; i++) {
+        const ang = (i / moteCount) * Math.PI * 2 + Math.random() * 0.35;
+        const radSpeed = (0.85 + Math.random() * 0.55) * speedScale;
+        const fwdSpeed = (0.55 + Math.random() * 0.45) * speedScale;
         const idx = i * 3;
         this.motePositions[idx] = 0;
         this.motePositions[idx + 1] = 0;
@@ -246,13 +386,12 @@ export class ShuttleVisual {
         this.moteVelocities[idx + 2] =
           _velDir.z * fwdSpeed + (perpA.z * Math.cos(ang) + perpB.z * Math.sin(ang)) * radSpeed;
       }
+      this.impactMotes.geometry.setDrawRange(0, moteCount);
       this.impactMotes.visible = true;
-      this.impactMoteMat.opacity = 0.72;
+      this.impactMoteMat.opacity = this.motePeakOpacity;
       (this.impactMotes.geometry.getAttribute('position') as BufferAttribute).needsUpdate = true;
     } else {
-      this.impactRingMat.color.set('#f8fafc');
-      this.impactRingMat.opacity = 0.34;
-      this.impactRing.scale.setScalar(0.38);
+      this.impactMotes.geometry.setDrawRange(0, 0);
       this.impactMotes.visible = false;
       this.impactMoteMat.opacity = 0;
     }
@@ -262,6 +401,20 @@ export class ShuttleVisual {
     if (this.superTrailTimer > 0) {
       this.superTrailTimer = Math.max(0, this.superTrailTimer - dt);
     }
+    if (this.corkPulseTimer > 0) {
+      this.corkPulseTimer = Math.max(0, this.corkPulseTimer - dt);
+    }
+    if (this.flashTimer > 0) {
+      this.flashTimer = Math.max(0, this.flashTimer - dt);
+      const flashFrac = this.flashTimer / Math.max(1e-4, this.flashDuration);
+      this.contactFlash.visible = this.flashTimer > 0;
+      this.contactFlashMat.opacity = this.flashPeakOpacity * flashFrac;
+      this.contactFlash.scale.setScalar(1 + (1 - flashFrac) * 0.65);
+    } else if (this.contactFlash.visible) {
+      this.contactFlash.visible = false;
+      this.contactFlashMat.opacity = 0;
+    }
+
     if (this.impactTimer <= 0) {
       if (this.impactGroup.visible) this.impactGroup.visible = false;
       return;
@@ -270,10 +423,11 @@ export class ShuttleVisual {
     const t = 1 - this.impactTimer / Math.max(1e-4, this.impactDuration);
     const ease = 1 - Math.pow(1 - t, 2.4);
 
-    if (this.impactIsSuper) {
-      this.impactRing.scale.setScalar(0.42 + ease * 1.43);
-      this.impactRingMat.opacity = 0.68 * (1 - t);
-      for (let i = 0; i < MOTE_COUNT; i++) {
+    this.impactRing.scale.setScalar(this.impactRingStartScale + ease * this.impactRingGrow);
+    this.impactRingMat.opacity = this.impactPeakOpacity * (1 - t);
+
+    if (this.activeMoteCount > 0) {
+      for (let i = 0; i < this.activeMoteCount; i++) {
         const idx = i * 3;
         this.motePositions[idx] += this.moteVelocities[idx] * dt;
         this.motePositions[idx + 1] += this.moteVelocities[idx + 1] * dt;
@@ -283,14 +437,13 @@ export class ShuttleVisual {
         this.moteVelocities[idx + 2] *= 0.92;
       }
       (this.impactMotes.geometry.getAttribute('position') as BufferAttribute).needsUpdate = true;
-      this.impactMoteMat.opacity = 0.72 * Math.max(0, 1 - t * 1.15);
-    } else {
-      this.impactRing.scale.setScalar(0.38 + ease * 0.77);
-      this.impactRingMat.opacity = 0.34 * (1 - t);
+      this.impactMoteMat.opacity = this.motePeakOpacity * Math.max(0, 1 - t * 1.15);
     }
 
     if (this.impactTimer <= 0) {
       this.impactGroup.visible = false;
+      this.contactFlash.visible = false;
+      this.activeMoteCount = 0;
     }
   }
 
@@ -303,6 +456,19 @@ export class ShuttleVisual {
   ): void {
     this.group.position.copy(position);
     this.group.quaternion.set(quaternion.x, quaternion.y, quaternion.z, quaternion.w);
+
+    // Brief physically-grounded cork-rebound elongation/compression pulse right at launch
+    if (this.corkPulseTimer > 0 && active) {
+      const u = 1 - this.corkPulseTimer / Math.max(1e-4, this.corkPulseDuration);
+      const pulse = this.corkPulseStrength * Math.sin(u * Math.PI * 1.5) * Math.exp(-u * 4.0);
+      this.group.scale.set(
+        this.baseScale * (1 - pulse * 0.45),
+        this.baseScale * (1 + pulse),
+        this.baseScale * (1 - pulse * 0.45)
+      );
+    } else {
+      this.group.scale.setScalar(this.baseScale);
+    }
 
     // Subtle physically grounded feather-skirt radial compression at high flight speeds
     const speedMs = speedKmh / 3.6;

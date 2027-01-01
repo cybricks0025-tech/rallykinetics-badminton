@@ -16,6 +16,7 @@ export class AudioManager {
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private crackBuffer: AudioBuffer | null = null;
   private reverbNode: ConvolverNode | null = null;
   private reverbGain: GainNode | null = null;
   private softClipCurve: Float32Array<ArrayBuffer> = makeSoftClipCurve(2.6);
@@ -39,13 +40,14 @@ export class AudioManager {
         this.masterGain = this.ctx.createGain();
         this.masterGain.gain.value = this.muted ? 0 : this.volume * 1.45;
         this.compressor = this.ctx.createDynamicsCompressor();
-        this.compressor.threshold.value = -12;
-        this.compressor.knee.value = 14;
-        this.compressor.ratio.value = 4;
-        this.compressor.attack.value = 0.002;
-        this.compressor.release.value = 0.12;
+        this.compressor.threshold.value = -9;
+        this.compressor.knee.value = 12;
+        this.compressor.ratio.value = 3.6;
+        this.compressor.attack.value = 0.008;
+        this.compressor.release.value = 0.095;
         this.masterGain.connect(this.compressor).connect(this.ctx.destination);
         this.createNoiseBuffer();
+        this.createCrackBuffer();
         this.createGymReverb();
       }
       if (this.ctx.state === 'suspended') {
@@ -178,6 +180,20 @@ export class AudioManager {
     this.noiseBuffer = buffer;
   }
 
+  private createCrackBuffer(): void {
+    if (!this.ctx) return;
+    const sr = this.ctx.sampleRate;
+    const len = Math.max(128, Math.floor(sr * 0.028));
+    const buffer = this.ctx.createBuffer(1, len, sr);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const env = (i < 6 ? i / 6 : 1) * Math.exp(-t * 210);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    this.crackBuffer = buffer;
+  }
+
   private createGymReverb(): void {
     if (!this.ctx) return;
     const sr = this.ctx.sampleRate;
@@ -210,21 +226,21 @@ export class AudioManager {
     this.withRunningContext(`whoosh:${shotType}`, (ctx, out) => {
       if (!this.noiseBuffer) return;
       const now = ctx.currentTime;
-      const dur = 0.125;
+      const dur = shotType === 'smash' || shotType === 'drive' ? 0.092 : shotType === 'drop' ? 0.075 : 0.108;
       const src = ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
 
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.Q.value = 1.9;
-      bp.frequency.setValueAtTime(340, now);
-      bp.frequency.exponentialRampToValueAtTime(1600, now + dur * 0.52);
-      bp.frequency.exponentialRampToValueAtTime(520, now + dur);
+      bp.Q.value = 1.85;
+      bp.frequency.setValueAtTime(380, now);
+      bp.frequency.exponentialRampToValueAtTime(1750, now + dur * 0.45);
+      bp.frequency.exponentialRampToValueAtTime(560, now + dur);
 
       const g = ctx.createGain();
-      const peak = shotType === 'smash' ? 0.24 : 0.15;
+      const peak = shotType === 'smash' ? 0.23 : shotType === 'drive' ? 0.17 : 0.14;
       g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(peak, now + dur * 0.48);
+      g.gain.linearRampToValueAtTime(peak, now + dur * 0.45);
       g.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
       src.connect(bp).connect(g).connect(out);
@@ -257,13 +273,27 @@ export class AudioManager {
         frameGain.connect(this.reverbNode);
       }
 
+      // 0. Dry instant carbon-rim impact click ("CLACK!")
+      const rimCrack = ctx.createBufferSource();
+      rimCrack.buffer = this.crackBuffer ?? this.noiseBuffer;
+      const rimBP = ctx.createBiquadFilter();
+      rimBP.type = 'bandpass';
+      rimBP.frequency.setValueAtTime(1950 * jitter, now);
+      rimBP.Q.value = 2.6;
+      const rimGain = ctx.createGain();
+      rimGain.gain.setValueAtTime(0.78, now);
+      rimGain.gain.exponentialRampToValueAtTime(0.001, now + 0.022);
+      rimCrack.connect(rimBP).connect(rimGain).connect(frameGain);
+      rimCrack.start(now);
+      rimCrack.stop(now + 0.028);
+
       // 1. Woody carbon frame body thud
       const bodyOsc = ctx.createOscillator();
       const bodyGain = ctx.createGain();
       bodyOsc.type = 'triangle';
-      bodyOsc.frequency.setValueAtTime(445 * jitter, now);
-      bodyOsc.frequency.exponentialRampToValueAtTime(275 * jitter, now + 0.072);
-      bodyGain.gain.setValueAtTime(0.58, now);
+      bodyOsc.frequency.setValueAtTime(465 * jitter, now);
+      bodyOsc.frequency.exponentialRampToValueAtTime(270 * jitter, now + 0.072);
+      bodyGain.gain.setValueAtTime(0.60, now);
       bodyGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
       bodyOsc.connect(bodyGain).connect(frameGain);
       bodyOsc.start(now);
@@ -273,15 +303,15 @@ export class AudioManager {
       const shellOsc = ctx.createOscillator();
       const shellGain = ctx.createGain();
       shellOsc.type = 'sine';
-      shellOsc.frequency.setValueAtTime(920 * jitter, now);
-      shellOsc.frequency.exponentialRampToValueAtTime(620 * jitter, now + 0.055);
-      shellGain.gain.setValueAtTime(0.30, now);
+      shellOsc.frequency.setValueAtTime(940 * jitter, now);
+      shellOsc.frequency.exponentialRampToValueAtTime(610 * jitter, now + 0.055);
+      shellGain.gain.setValueAtTime(0.32, now);
       shellGain.gain.exponentialRampToValueAtTime(0.001, now + 0.058);
       shellOsc.connect(shellGain).connect(frameGain);
       shellOsc.start(now);
       shellOsc.stop(now + 0.068);
 
-      // 3. Dry tight rim impact click
+      // 3. Dry tight rim impact noise body
       const noise = ctx.createBufferSource();
       noise.buffer = this.noiseBuffer;
       const bp = ctx.createBiquadFilter();
@@ -289,11 +319,11 @@ export class AudioManager {
       bp.frequency.setValueAtTime(1150 * jitter, now);
       bp.Q.value = 2.4;
       const nGain = ctx.createGain();
-      nGain.gain.setValueAtTime(0.62, now);
-      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.042);
+      nGain.gain.setValueAtTime(0.56, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.040);
       noise.connect(bp).connect(nGain).connect(frameGain);
       noise.start(now);
-      noise.stop(now + 0.052);
+      noise.stop(now + 0.050);
     });
   }
 
@@ -321,12 +351,12 @@ export class AudioManager {
         speedKmh !== undefined ? Math.max(-0.15, Math.min(0.35, (speedKmh - 90) / 240)) : 0;
 
       const powerMap: Record<ShotType, number> = {
-        smash: 1.15,
-        clear: 0.95,
-        drive: 0.92,
+        smash: 1.18,
+        clear: 0.96,
+        drive: 0.95,
         lift: 0.85,
-        drop: 0.68,
-        net: 0.56,
+        drop: 0.66,
+        net: 0.54,
       };
       const qualityScale = quality === 'perfect' ? 1.0 : quality === 'early' ? 0.90 : 0.78;
       const masterLevel =
@@ -334,7 +364,7 @@ export class AudioManager {
         qualityScale *
         distanceGain *
         (1 + speedFactor * 0.32) *
-        (isSuperSmash ? 1.24 : 1.0);
+        (isSuperSmash ? 1.26 : 1.0);
 
       const hitGain = ctx.createGain();
       hitGain.gain.setValueAtTime(masterLevel, now);
@@ -342,7 +372,7 @@ export class AudioManager {
       if (distanceGain < 0.8) {
         const distLP = ctx.createBiquadFilter();
         distLP.type = 'lowpass';
-        distLP.frequency.value = 4600;
+        distLP.frequency.value = 4800;
         hitGain.connect(distLP).connect(out);
       } else {
         hitGain.connect(out);
@@ -351,22 +381,85 @@ export class AudioManager {
         hitGain.connect(this.reverbNode);
       }
 
-      // 1. High-Tension String-Bed Harmonic Ping ("PANG!")
-      const pingSpecs: Record<ShotType, { f1: number; f2?: number; dur: number; gain: number }> = {
-        smash: { f1: 1720, f2: 2860, dur: 0.13, gain: 0.48 },
-        clear: { f1: 1340, f2: 2250, dur: 0.105, gain: 0.40 },
-        drive: { f1: 1340, f2: 2250, dur: 0.105, gain: 0.40 },
-        lift: { f1: 1180, f2: 1920, dur: 0.095, gain: 0.36 },
-        drop: { f1: 860, dur: 0.075, gain: 0.30 },
-        net: { f1: 580, dur: 0.06, gain: 0.26 },
+      const pingSpecs: Record<ShotType, { f1: number; f2?: number; dur: number; gain: number; resGain: number }> = {
+        smash: { f1: 1760, f2: 2780, dur: 0.118, gain: 0.44, resGain: 0.34 },
+        clear: { f1: 1320, f2: 2085, dur: 0.112, gain: 0.36, resGain: 0.28 },
+        drive: { f1: 1480, f2: 2340, dur: 0.082, gain: 0.38, resGain: 0.30 },
+        lift: { f1: 1160, f2: 1835, dur: 0.095, gain: 0.32, resGain: 0.24 },
+        drop: { f1: 880, dur: 0.068, gain: 0.26, resGain: 0.18 },
+        net: { f1: 640, dur: 0.048, gain: 0.21, resGain: 0.14 },
       };
       const pSpec = isSuperSmash
-        ? { f1: 2060, f2: 3540, dur: 0.165, gain: 0.56 }
+        ? { f1: 2120, f2: 3350, dur: 0.148, gain: 0.52, resGain: 0.42 }
         : pingSpecs[shotType];
       const pitchMul =
-        jitter * (isMishit ? 0.84 : isOffCenter ? 0.89 : 1.0) * (1 + speedFactor * 0.22);
-      const ringDur = isMishit ? pSpec.dur * 0.75 : isOffCenter ? pSpec.dur * 0.80 : pSpec.dur;
+        jitter * (isMishit ? 0.85 : isOffCenter ? 0.87 : 1.0) * (1 + speedFactor * 0.22);
+      const ringDur = isMishit ? pSpec.dur * 0.72 : isOffCenter ? pSpec.dur * 0.72 : pSpec.dur;
 
+      // Layer 1: Ultra-crisp < 3ms dry cork-string transient crack
+      const crackScale = isOffCenter ? 0.62 : isMishit ? 0.78 : 1.0;
+      const crackSrc = ctx.createBufferSource();
+      crackSrc.buffer = this.crackBuffer ?? this.noiseBuffer;
+      const crackFilter = ctx.createBiquadFilter();
+      const crackGain = ctx.createGain();
+
+      if (shotType === 'smash' || isSuperSmash) {
+        crackFilter.type = 'bandpass';
+        crackFilter.frequency.setValueAtTime((isSuperSmash ? 4500 : 3700) * jitter, now);
+        crackFilter.Q.value = 1.05;
+        const shaper = ctx.createWaveShaper();
+        shaper.curve = this.softClipCurve;
+        const crackDur = isSuperSmash ? 0.026 : 0.022;
+        crackGain.gain.setValueAtTime((isSuperSmash ? 1.0 : 0.88) * crackScale, now);
+        crackGain.gain.exponentialRampToValueAtTime(0.001, now + crackDur);
+        crackSrc.connect(crackFilter).connect(shaper).connect(crackGain).connect(hitGain);
+        crackSrc.start(now);
+        crackSrc.stop(now + crackDur + 0.008);
+
+        if (isSuperSmash) {
+          const snap2 = ctx.createBufferSource();
+          snap2.buffer = this.crackBuffer ?? this.noiseBuffer;
+          const bp2 = ctx.createBiquadFilter();
+          bp2.type = 'bandpass';
+          bp2.frequency.setValueAtTime(3600 * jitter, now + 0.004);
+          bp2.Q.value = 1.15;
+          const g2 = ctx.createGain();
+          g2.gain.setValueAtTime(0.42, now + 0.004);
+          g2.gain.exponentialRampToValueAtTime(0.001, now + 0.028);
+          snap2.connect(bp2).connect(g2).connect(hitGain);
+          snap2.start(now + 0.004);
+          snap2.stop(now + 0.032);
+        }
+      } else if (shotType === 'drive') {
+        crackFilter.type = 'bandpass';
+        crackFilter.frequency.setValueAtTime(3300 * jitter, now);
+        crackFilter.Q.value = 1.15;
+        crackGain.gain.setValueAtTime(0.76 * crackScale, now);
+        crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.019);
+        crackSrc.connect(crackFilter).connect(crackGain).connect(hitGain);
+        crackSrc.start(now);
+        crackSrc.stop(now + 0.026);
+      } else if (shotType === 'drop' || shotType === 'net') {
+        crackFilter.type = 'highpass';
+        crackFilter.frequency.setValueAtTime((shotType === 'net' ? 4400 : 3800) * jitter, now);
+        const crackDur = shotType === 'net' ? 0.014 : 0.016;
+        crackGain.gain.setValueAtTime((shotType === 'net' ? 0.34 : 0.42) * crackScale, now);
+        crackGain.gain.exponentialRampToValueAtTime(0.001, now + crackDur);
+        crackSrc.connect(crackFilter).connect(crackGain).connect(hitGain);
+        crackSrc.start(now);
+        crackSrc.stop(now + crackDur + 0.008);
+      } else {
+        crackFilter.type = 'bandpass';
+        crackFilter.frequency.setValueAtTime((shotType === 'clear' ? 2800 : 2500) * jitter, now);
+        crackFilter.Q.value = 1.2;
+        crackGain.gain.setValueAtTime(0.66 * crackScale, now);
+        crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.020);
+        crackSrc.connect(crackFilter).connect(crackGain).connect(hitGain);
+        crackSrc.start(now);
+        crackSrc.stop(now + 0.028);
+      }
+
+      // Layer 2: Physical Stringbed Membrane Resonator (Fundamental + Overtone + High-Q Noise)
       const o1 = ctx.createOscillator();
       const g1 = ctx.createGain();
       o1.type = 'sine';
@@ -384,52 +477,66 @@ export class AudioManager {
         o2.type = 'triangle';
         o2.frequency.setValueAtTime(pSpec.f2 * pitchMul, now);
         o2.frequency.exponentialRampToValueAtTime(pSpec.f2 * pitchMul * 0.88, now + ringDur * 0.85);
-        g2.gain.setValueAtTime(pSpec.gain * (isSuperSmash ? 0.75 : 0.45), now);
+        g2.gain.setValueAtTime(pSpec.gain * (isSuperSmash ? 0.72 : 0.45), now);
         g2.gain.exponentialRampToValueAtTime(0.001, now + ringDur * 0.85);
         o2.connect(g2).connect(hitGain);
         o2.start(now);
         o2.stop(now + ringDur + 0.01);
       }
 
-      // Super Smash extra crystalline stadium string overtone
+      const resSrc = ctx.createBufferSource();
+      resSrc.buffer = this.noiseBuffer;
+      const resBP = ctx.createBiquadFilter();
+      resBP.type = 'bandpass';
+      resBP.frequency.setValueAtTime(pSpec.f1 * pitchMul, now);
+      resBP.Q.value = isOffCenter ? 4.2 : 7.5;
+      const resGain = ctx.createGain();
+      const resDur = ringDur * 0.72;
+      resGain.gain.setValueAtTime(pSpec.resGain * (isOffCenter ? 0.65 : 1.0), now);
+      resGain.gain.exponentialRampToValueAtTime(0.001, now + resDur);
+      resSrc.connect(resBP).connect(resGain).connect(hitGain);
+      resSrc.start(now);
+      resSrc.stop(now + resDur + 0.01);
+
+      // Super Smash extra crystalline stadium string shimmer
       if (isSuperSmash) {
         const o3 = ctx.createOscillator();
         const g3 = ctx.createGain();
         o3.type = 'sine';
-        o3.frequency.setValueAtTime(3540 * jitter, now);
-        o3.frequency.exponentialRampToValueAtTime(2920 * jitter, now + 0.165);
-        g3.gain.setValueAtTime(0.42, now);
-        g3.gain.exponentialRampToValueAtTime(0.001, now + 0.165);
+        o3.frequency.setValueAtTime(4480 * jitter, now);
+        o3.frequency.exponentialRampToValueAtTime(3600 * jitter, now + 0.145);
+        g3.gain.setValueAtTime(0.34, now);
+        g3.gain.exponentialRampToValueAtTime(0.001, now + 0.145);
         o3.connect(g3).connect(hitGain);
         o3.start(now);
-        o3.stop(now + 0.18);
+        o3.stop(now + 0.16);
       }
 
-      // Subtle low-gain dull frame resonance for off-center stringbed strikes
+      // Subtle low-gain dull graphite box thud for off-center stringbed strikes
       if (isOffCenter) {
         const dullOsc = ctx.createOscillator();
         const dullGain = ctx.createGain();
         dullOsc.type = 'triangle';
-        dullOsc.frequency.setValueAtTime(540 * jitter, now);
-        dullOsc.frequency.exponentialRampToValueAtTime(360 * jitter, now + 0.048);
-        dullGain.gain.setValueAtTime(0.16, now);
-        dullGain.gain.exponentialRampToValueAtTime(0.001, now + 0.052);
+        dullOsc.frequency.setValueAtTime(510 * jitter, now);
+        dullOsc.frequency.exponentialRampToValueAtTime(340 * jitter, now + 0.050);
+        dullGain.gain.setValueAtTime(0.22, now);
+        dullGain.gain.exponentialRampToValueAtTime(0.001, now + 0.054);
         dullOsc.connect(dullGain).connect(hitGain);
         dullOsc.start(now);
         dullOsc.stop(now + 0.06);
       }
 
-      // 2. Cork Impact Punch (low-mid thump)
+      // Layer 3: Tight Cork Compression Thump
       const punchSpecs: Record<ShotType, { start: number; end: number; dur: number; gain: number }> = {
-        smash: { start: 290, end: 82, dur: 0.05, gain: 0.65 },
-        clear: { start: 220, end: 75, dur: 0.045, gain: 0.48 },
-        drive: { start: 220, end: 75, dur: 0.045, gain: 0.48 },
-        lift: { start: 190, end: 75, dur: 0.042, gain: 0.38 },
-        drop: { start: 150, end: 70, dur: 0.036, gain: 0.26 },
-        net: { start: 145, end: 70, dur: 0.032, gain: 0.24 },
+        smash: { start: 300, end: 80, dur: 0.044, gain: 0.72 },
+        clear: { start: 225, end: 74, dur: 0.042, gain: 0.52 },
+        drive: { start: 255, end: 88, dur: 0.032, gain: 0.56 },
+        lift: { start: 195, end: 76, dur: 0.036, gain: 0.40 },
+        drop: { start: 160, end: 78, dur: 0.026, gain: 0.22 },
+        net: { start: 155, end: 85, dur: 0.020, gain: 0.14 },
       };
       const pu = isSuperSmash
-        ? { start: 340, end: 70, dur: 0.062, gain: 0.78 }
+        ? { start: 350, end: 72, dur: 0.052, gain: 0.84 }
         : punchSpecs[shotType];
       const po = ctx.createOscillator();
       const pg = ctx.createGain();
@@ -441,43 +548,6 @@ export class AudioManager {
       po.connect(pg).connect(hitGain);
       po.start(now);
       po.stop(now + pu.dur + 0.02);
-
-      // 3. Crisp Transient Crack / Feathery Brush
-      const noise = ctx.createBufferSource();
-      noise.buffer = this.noiseBuffer;
-      const filter = ctx.createBiquadFilter();
-      const nGain = ctx.createGain();
-
-      if (shotType === 'smash') {
-        filter.type = 'bandpass';
-        filter.frequency.setValueAtTime((isSuperSmash ? 4200 : 3400) * jitter, now);
-        filter.Q.value = isSuperSmash ? 1.0 : 1.2;
-        const shaper = ctx.createWaveShaper();
-        shaper.curve = this.softClipCurve;
-        const crackDur = isSuperSmash ? 0.11 : 0.085;
-        nGain.gain.setValueAtTime(isSuperSmash ? 0.88 : 0.75, now);
-        nGain.gain.exponentialRampToValueAtTime(0.001, now + crackDur);
-        noise.connect(filter).connect(shaper).connect(nGain).connect(hitGain);
-        noise.start(now);
-        noise.stop(now + crackDur + 0.012);
-      } else if (shotType === 'drop' || shotType === 'net') {
-        filter.type = 'highpass';
-        filter.frequency.setValueAtTime(3800 * jitter, now);
-        nGain.gain.setValueAtTime(0.35, now);
-        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.048);
-        noise.connect(filter).connect(nGain).connect(hitGain);
-        noise.start(now);
-        noise.stop(now + 0.058);
-      } else {
-        filter.type = 'bandpass';
-        filter.frequency.setValueAtTime(2600 * jitter, now);
-        filter.Q.value = 1.3;
-        nGain.gain.setValueAtTime(0.55, now);
-        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-        noise.connect(filter).connect(nGain).connect(hitGain);
-        noise.start(now);
-        noise.stop(now + 0.065);
-      }
     });
   }
 

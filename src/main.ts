@@ -15,15 +15,24 @@ import { PlayerController } from './character/PlayerController.ts';
 import { type LocomotionSlot, type RecordedPoseClip } from './character/RigAdapter.ts';
 import { STROKE_LIBRARY, getStrokePhaseLabel, type StrokeId } from './character/StrokeKinematics.ts';
 import { VideoPoseTracker } from './character/VideoPoseTracker.ts';
+import { AI_DIFFICULTIES, AI_STYLES, type AiDifficultyId, type AiStyleId } from './game/AiProfiles.ts';
 import { AutoDemoPilot } from './game/AutoDemoPilot.ts';
 import { HudController, type PoseLabCamPreset, type PoseLabSelection } from './game/HudController.ts';
 import { MatchController } from './game/MatchController.ts';
 import { ReplaySystem } from './game/ReplaySystem.ts';
 
+const getViewportSize = () => {
+  const vv = window.visualViewport;
+  const width = Math.max(1, Math.round(vv?.width ?? window.innerWidth));
+  const height = Math.max(1, Math.round(vv?.height ?? window.innerHeight));
+  return { width, height };
+};
+const initialVp = getViewportSize();
+
 const appEl = document.getElementById('app')!;
 const renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setSize(initialVp.width, initialVp.height);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = PCFSoftShadowMap;
 renderer.toneMapping = ACESFilmicToneMapping;
@@ -34,7 +43,7 @@ const scene = new Scene();
 const courtRefs = buildBadmintonCourt(scene, renderer);
 const shuttleVisual = new ShuttleVisual(scene, 1.55);
 const audio = new AudioManager();
-const cameraRig = new CameraRig(window.innerWidth / window.innerHeight, renderer.domElement);
+const cameraRig = new CameraRig(initialVp.width / initialVp.height, renderer.domElement);
 const input = new InputManager(renderer.domElement);
 const TOUCH_PREF_KEY = 'rallykinetics.touchControls';
 const touchControls = new TouchControls({
@@ -103,27 +112,50 @@ const player = new PlayerController(
     if (result.contactInfo) {
       hud.showContactRadar('player', result.contactInfo, result.isSuperSmash);
     }
+    const zone = result.contactInfo?.zone ?? 'sweet';
     shuttleVisual.triggerImpactBurst(
       result.contactPos,
       result.shotType,
       result.quality,
       result.launchVel,
-      result.isSuperSmash
+      result.isSuperSmash,
+      zone,
+      1.0
     );
+    const dirLen = Math.hypot(result.launchVel.x, result.launchVel.z);
+    const dirX = dirLen > 1e-4 ? result.launchVel.x / dirLen : 0;
+    const dirZ = dirLen > 1e-4 ? result.launchVel.z / dirLen : -1;
+
     if (result.isSuperSmash) {
-      hitStopTimer = 0.044;
-      cameraRig.triggerImpactKick(1.18);
-      input.triggerRumble(1.0, 0.65, 130);
+      hitStopTimer = 0.042;
+      cameraRig.triggerImpactKick(1.22, dirX, dirZ, 'punch');
+      input.triggerRumble(1.0, 0.72, 135);
+    } else if (zone === 'frame') {
+      hitStopTimer = 0.014;
+      cameraRig.triggerImpactKick(0.55, dirX, dirZ, 'jar');
+      input.triggerRumble(0.24, 0.76, 80);
     } else if (result.shotType === 'smash') {
-      hitStopTimer = result.quality === 'perfect' ? 0.032 : 0.016;
-      cameraRig.triggerImpactKick(result.isJump ? 1.0 : 0.78);
-      input.triggerRumble(0.85, 0.45, 95);
-    } else if (result.shotType === 'clear' || result.shotType === 'drive' || result.shotType === 'lift') {
-      hitStopTimer = result.quality === 'perfect' ? 0.016 : 0;
-      cameraRig.triggerImpactKick(0.32);
-      input.triggerRumble(0.32, 0.22, 55);
+      const zScale = zone === 'off_center' ? 0.62 : 1.0;
+      hitStopTimer = (result.quality === 'perfect' ? 0.030 : 0.018) * zScale;
+      cameraRig.triggerImpactKick((result.isJump ? 0.98 : 0.80) * zScale, dirX, dirZ, 'punch');
+      input.triggerRumble(0.86 * zScale, 0.48 * zScale, 95);
+    } else if (result.shotType === 'drive') {
+      const zScale = zone === 'off_center' ? 0.60 : 1.0;
+      hitStopTimer = (result.speedKmh >= 175 ? 0.020 : 0.014) * zScale;
+      cameraRig.triggerImpactKick(0.46 * zScale, dirX, dirZ, 'punch');
+      input.triggerRumble(0.42 * zScale, 0.30 * zScale, 60);
+    } else if (result.shotType === 'clear' || result.shotType === 'lift') {
+      const zScale = zone === 'off_center' ? 0.60 : 1.0;
+      hitStopTimer = (result.quality === 'perfect' ? 0.016 : 0.008) * zScale;
+      cameraRig.triggerImpactKick(0.34 * zScale, dirX, dirZ, 'punch');
+      input.triggerRumble(0.34 * zScale, 0.22 * zScale, 55);
+    } else if (result.shotType === 'drop') {
+      hitStopTimer = zone === 'sweet' && result.quality === 'perfect' ? 0.007 : 0;
+      cameraRig.triggerImpactKick(0.14, dirX, dirZ, 'punch');
+      input.triggerRumble(0.12, 0.18, 38);
     } else {
-      input.triggerRumble(0.08, 0.16, 35);
+      hitStopTimer = 0;
+      input.triggerRumble(0.06, 0.14, 28);
     }
     // Only advance rally shot counter for return strokes (serves manage rallyCount in handlePlayerServe)
     if (!result.qualityLabel.startsWith('發球')) {
@@ -317,6 +349,37 @@ const toggleAutoDemo = () => {
     next ? '雙邊自動對打中，可切換視角或按 C 進入 360° 回放' : '已切回玩家手動操作',
     'info'
   );
+};
+
+const AI_STYLE_PREF_KEY = 'rallykinetics.aiStyle';
+const AI_DIFF_PREF_KEY = 'rallykinetics.aiDifficulty';
+
+const isValidAiStyle = (v: string | null): v is AiStyleId =>
+  v === 'aggressive' || v === 'defensive' || v === 'net_control';
+const isValidAiDiff = (v: string | null): v is AiDifficultyId =>
+  v === 'easy' || v === 'standard' || v === 'pro';
+
+const applyAiProfile = (
+  style: AiStyleId,
+  difficulty: AiDifficultyId,
+  persist = true,
+  toast = false
+) => {
+  match.setAiProfile(style, difficulty);
+  hud.setAiProfile(style, difficulty);
+  if (persist) {
+    try {
+      localStorage.setItem(AI_STYLE_PREF_KEY, style);
+      localStorage.setItem(AI_DIFF_PREF_KEY, difficulty);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  if (toast) {
+    const s = AI_STYLES[style];
+    const d = AI_DIFFICULTIES[difficulty];
+    hud.showToast(`AI 對手：${s.label} · ${d.label}`, s.description, 'info');
+  }
 };
 
 const toggleDynamicCam = () => {
@@ -720,6 +783,14 @@ hud = new HudController({
     hud.updateReplayDeck(replay.getState());
   },
   onReplayExit: exitReplay,
+  onSelectAiStyle: (style) => {
+    const { difficulty } = match.getAiProfile();
+    applyAiProfile(style, difficulty, true, true);
+  },
+  onSelectAiDifficulty: (difficulty) => {
+    const { style } = match.getAiProfile();
+    applyAiProfile(style, difficulty, true, true);
+  },
 });
 
 match = new MatchController(
@@ -745,7 +816,9 @@ match = new MatchController(
     }
   },
   (isServeReady) => player.setServeReady(isServeReady),
-  (contact) => hud.showContactRadar('ai', contact, false)
+  (contact) => hud.showContactRadar('ai', contact, false),
+  (pos, shotType, quality, launchVel, contactZone) =>
+    shuttleVisual.triggerImpactBurst(pos, shotType, quality, launchVel, false, contactZone, 0.76)
 );
 
 hud.setHelpersEnabled(helpersEnabled);
@@ -777,6 +850,19 @@ try {
 }
 setSweetSpot(initialSweetSpot, false);
 
+// Initialize AI Opponent playstyle & difficulty preference
+let initialAiStyle: AiStyleId = 'aggressive';
+let initialAiDiff: AiDifficultyId = 'standard';
+try {
+  const savedStyle = localStorage.getItem(AI_STYLE_PREF_KEY);
+  const savedDiff = localStorage.getItem(AI_DIFF_PREF_KEY);
+  if (isValidAiStyle(savedStyle)) initialAiStyle = savedStyle;
+  if (isValidAiDiff(savedDiff)) initialAiDiff = savedDiff;
+} catch {
+  // Ignore storage errors
+}
+applyAiProfile(initialAiStyle, initialAiDiff, false, false);
+
 // Auto-load bundled Ready Player Me skinned athletes + 2D locomotion mocap blend space
 void loadBundledAthlete('male', 'player');
 void loadBundledAthlete('female', 'opponent');
@@ -800,12 +886,18 @@ window.addEventListener('touchstart', unlockOnce, { passive: true });
 window.addEventListener('keydown', unlockOnce);
 
 const handleViewportResize = () => {
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  cameraRig.resize(window.innerWidth, window.innerHeight);
+  const { width, height } = getViewportSize();
+  document.documentElement.style.setProperty('--app-height', `${height}px`);
+  document.documentElement.style.setProperty('--app-width', `${width}px`);
+  renderer.setSize(width, height);
+  cameraRig.resize(width, height);
   touchControls.handleViewportChange();
 };
+handleViewportResize();
 window.addEventListener('resize', handleViewportResize);
 window.addEventListener('orientationchange', handleViewportResize);
+window.visualViewport?.addEventListener('resize', handleViewportResize);
+window.visualViewport?.addEventListener('scroll', handleViewportResize);
 
 let lastTime = performance.now();
 
@@ -1094,6 +1186,14 @@ requestAnimationFrame(animate);
   },
   setSweetSpotEnabled(enabled: boolean) {
     setSweetSpot(Boolean(enabled), false);
+  },
+  setAiProfile(style: AiStyleId, difficulty: AiDifficultyId) {
+    if (isValidAiStyle(style) && isValidAiDiff(difficulty)) {
+      applyAiProfile(style, difficulty, false, true);
+    }
+  },
+  getAiProfile() {
+    return match.getAiProfile();
   },
   setPreset(preset: 'male' | 'female' | 'builtin') {
     if (preset === 'builtin') {

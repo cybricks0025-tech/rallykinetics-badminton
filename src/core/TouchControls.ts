@@ -7,8 +7,7 @@ export interface TouchControlsCallbacks {
   onLunge: () => void;
 }
 
-const MAX_RADIUS = 46;
-const ZONE_PAD = 68;
+const DEFAULT_MAX_RADIUS = 46;
 
 /**
  * Multi-touch mobile landscape virtual joystick & thumb-arc action cluster.
@@ -33,6 +32,7 @@ export class TouchControls {
   private stickPointerId: number | null = null;
   private stickOriginX = 0;
   private stickOriginY = 0;
+  private stickMaxRadius = DEFAULT_MAX_RADIUS;
 
   private readonly callbacks: TouchControlsCallbacks;
 
@@ -151,13 +151,19 @@ export class TouchControls {
       const rect = this.stickZone.getBoundingClientRect();
       const rawX = e.clientX - rect.left;
       const rawY = e.clientY - rect.top;
-      const cx = Math.max(ZONE_PAD, Math.min(rect.width - ZONE_PAD, rawX));
-      const cy = Math.max(ZONE_PAD, Math.min(rect.height - ZONE_PAD, rawY));
+      const baseW = this.stickBase.offsetWidth || 118;
+      const halfBase = baseW * 0.5;
+      this.stickMaxRadius = Math.max(34, halfBase * 0.78);
+      const padX = halfBase + 8;
+      const padTop = halfBase + 8;
+      const padBottom = halfBase + 16;
+      const cx = Math.max(padX, Math.min(rect.width - padX, rawX));
+      const cy = Math.max(padTop, Math.min(rect.height - padBottom, rawY));
 
       this.stickOriginX = rect.left + cx;
       this.stickOriginY = rect.top + cy;
-      this.stickBase.style.left = `${cx - 62}px`;
-      this.stickBase.style.top = `${cy - 62}px`;
+      this.stickBase.style.left = `${cx - halfBase}px`;
+      this.stickBase.style.top = `${cy - halfBase}px`;
       this.stickBase.style.bottom = 'auto';
       this.stickBase.classList.add('active');
 
@@ -189,11 +195,12 @@ export class TouchControls {
     const dx = clientX - this.stickOriginX;
     const dy = clientY - this.stickOriginY;
     const dist = Math.hypot(dx, dy);
-    const scale = dist > MAX_RADIUS ? MAX_RADIUS / dist : 1;
+    const maxR = this.stickMaxRadius;
+    const scale = dist > maxR ? maxR / dist : 1;
     const clampedX = dx * scale;
     const clampedY = dy * scale;
     this.stickKnob.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0px)`;
-    this.callbacks.onStickMove(clampedX / MAX_RADIUS, clampedY / MAX_RADIUS);
+    this.callbacks.onStickMove(clampedX / maxR, clampedY / maxR);
   }
 
   private bindShotButton(btn: HTMLElement, intent: ShotIntent): void {
