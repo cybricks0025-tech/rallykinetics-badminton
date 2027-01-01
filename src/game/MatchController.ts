@@ -1,7 +1,9 @@
 import { MathUtils, Quaternion, Scene, Vector3 } from 'three';
 import { type DrillMode, type ShotType, type TimingQuality } from '../config/constants.ts';
 import {
+  computeEffectiveImpactRacketSpeed,
   evaluateClosestRacketContact,
+  measureRacketHeadTipSpeed,
   type ContactZone,
   type RacketContactInfo,
 } from '../physics/RacketContact.ts';
@@ -47,6 +49,7 @@ import {
   type ServeBounds,
   type Side,
 } from './BwfRules.ts';
+import { StaminaController, type StaminaSnapshot } from './StaminaSystem.ts';
 
 export class MatchController {
   public mode: DrillMode = 'clear';
@@ -65,6 +68,7 @@ export class MatchController {
   private readonly builtInOpponentRig: HumanoidRig;
   private readonly opponentGrip = new GripController();
   private readonly opponentFootwork = new FootworkController();
+  private readonly opponentStamina = new StaminaController();
   private readonly opponentPosture = new DynamicPostureLayer();
   private readonly opponentInertializer = new PoseInertializer();
   private readonly opponentShadow: ContactShadowHandle;
@@ -101,6 +105,7 @@ export class MatchController {
   private readonly oppPrevShuttlePos = new Vector3();
   private oppHasPrevHead = false;
   private oppHasPrevShuttle = false;
+  private oppStrokePeakRacketSpeedMs = 0;
 
   private readonly onToast: (title: string, sub: string, kind?: 'info' | 'in' | 'out' | 'tape') => void;
   private readonly onPlayHit: (shotType: ShotType, speedKmh?: number, contactZone?: ContactZone) => void;
@@ -152,6 +157,19 @@ export class MatchController {
     this.onPlayerServeState = onPlayerServeState;
     this.onOpponentContact = onOpponentContact;
     this.onOpponentShotVisual = onOpponentShotVisual;
+    this.syncOpponentEnduranceScale();
+  }
+
+  private syncOpponentEnduranceScale(): void {
+    const styleScale =
+      this.aiStyle === 'defensive' ? 0.78 : this.aiStyle === 'net_control' ? 0.92 : 1.04;
+    const diffScale =
+      this.aiDifficulty === 'pro' ? 0.85 : this.aiDifficulty === 'easy' ? 1.15 : 1.0;
+    this.opponentStamina.setDrainScale(styleScale * diffScale);
+  }
+
+  public getOpponentStaminaSnapshot(): StaminaSnapshot {
+    return this.opponentStamina.getSnapshot();
   }
 
   public setOpponentRig(rig: ICharacterRig): void {
@@ -175,15 +193,18 @@ export class MatchController {
 
   public setAiStyle(style: AiStyleId): void {
     this.aiStyle = style;
+    this.syncOpponentEnduranceScale();
   }
 
   public setAiDifficulty(difficulty: AiDifficultyId): void {
     this.aiDifficulty = difficulty;
+    this.syncOpponentEnduranceScale();
   }
 
   public setAiProfile(style: AiStyleId, difficulty: AiDifficultyId): void {
     this.aiStyle = style;
     this.aiDifficulty = difficulty;
+    this.syncOpponentEnduranceScale();
   }
 
   public getAiProfile(): AiProfileConfig {
@@ -266,6 +287,8 @@ export class MatchController {
     this.opponentIsJump = false;
     this.aiReactionTimer = 0;
     this.aiTrackedPlayerShot = false;
+    this.oppStrokePeakRacketSpeedMs = 0;
+    this.opponentStamina.reset(100);
     this.opponentFootwork.reset(this.opponentPos);
     this.opponentPosture.reset();
     this.opponentPose = this.opponentInertializer.snap(READY_POSE);
@@ -286,6 +309,7 @@ export class MatchController {
 
   public resetMatch(shuttle: ShuttlePhysics): void {
     this.rules.resetMatch('player');
+    this.opponentStamina.reset(100);
     this.rallyCount = 0;
     this.rallyPointResolved = false;
     this.isServeShot = false;
@@ -327,6 +351,8 @@ export class MatchController {
     this.opponentIsJump = false;
     this.aiReactionTimer = 0;
     this.aiTrackedPlayerShot = false;
+    this.oppStrokePeakRacketSpeedMs = 0;
+    this.opponentStamina.recoverBetweenPoints(24);
     this.opponentFootwork.reset(this.opponentPos);
     this.opponentFootwork.snapFeetAround(this.opponentPos, -1);
     this.opponentPosture.reset();
@@ -719,9 +745,12 @@ export class MatchController {
       const predPt = predShort.points[Math.min(predShort.points.length - 1, 13)] ?? shuttle.position;
       const dist = Math.hypot(predPt.x - this.opponentPos.x, predPt.z - this.opponentPos.z);
       const incomingKmh = shuttle.getSpeedKmh();
-      // High-speed smashes compress AI reactive reach; difficulty & style scale recovery envelope
+      // High-speed smashes compress AI reactive reach; difficulty, style & fatigue scale recovery envelope
+      const oppStamMods = this.opponentStamina.getModifiers();
       const baseReach = incomingKmh > 250 ? 1.04 : incomingKmh > 175 ? 1.18 : 1.30;
-      const aiMaxReach = baseReach * diffSpec.reachScale + (incomingKmh > 175 ? styleSpec.smashReachBonus : 0);
+      const aiMaxReach =
+        (baseReach * diffSpec.reachScale + (incomingKmh > 175 ? styleSpec.smashReachBonus : 0)) *
+        MathUtils.lerp(1.0, 0.90, oppStamMods.fatiguePressure);
 
       if (
         !this.opponentStroke &&
@@ -749,6 +778,7 @@ export class MatchController {
           if (choice === 'smash') {
             this.opponentTargetShot = 'smash';
             const canJump =
+              oppStamMods.canJumpSmash &&
               diffSpec.jumpSmashAllowed &&
               this.opponentPos.z > -4.85 &&
               predPt.y >= 2.18 &&
@@ -803,6 +833,14 @@ export class MatchController {
         this.opponentIncomingSpeedKmh = incomingKmh;
         this.opponentIsBackhandOverhead = isBH && predPt.y > 2.02;
         this.opponentImpactPending = true;
+        this.oppStrokePeakRacketSpeedMs = 0;
+        this.opponentStamina.consumeBurst(
+          strokeId === 'fh_jump_smash'
+            ? 'jump_smash'
+            : this.opponentTargetShot === 'drop' || this.opponentTargetShot === 'net'
+              ? 'soft_stroke'
+              : 'heavy_stroke'
+        );
         this.opponentInertializer.triggerTransition(0.10);
         this.opponentGrip.setTargetGrip(spec.grip);
       }
@@ -824,7 +862,8 @@ export class MatchController {
     // Move opponent smoothly and drive authentic directional footwork!
     const prevOppX = this.opponentPos.x;
     const prevOppZ = this.opponentPos.z;
-    const moveSpeed = inRally ? diffSpec.moveSpeed * styleSpec.speedMul : 0;
+    const oppStamNow = this.opponentStamina.getModifiers();
+    const moveSpeed = inRally ? diffSpec.moveSpeed * styleSpec.speedMul * oppStamNow.speedScale : 0;
     if (moveSpeed > 0) {
       this.opponentPos.x = MathUtils.lerp(this.opponentPos.x, targetX, Math.min(1, moveSpeed * dt * 0.9));
       this.opponentPos.z = MathUtils.lerp(this.opponentPos.z, targetZ, Math.min(1, moveSpeed * dt * 0.9));
@@ -1006,6 +1045,7 @@ export class MatchController {
 
     const gripState = this.opponentGrip.update(dt, this.opponentPose.fingerSqueeze);
     const oppSpeed = Math.hypot(oppLocalVx, oppLocalVz);
+    this.opponentStamina.update(dt, oppSpeed, inRally, this.rallyCount);
     this.opponentRig.root.position.copy(this.opponentPos);
     this.opponentRig.updateLocomotion?.(
       this.opponentFootwork.mode,
@@ -1017,6 +1057,19 @@ export class MatchController {
     );
     this.opponentRig.applyPose(this.opponentPose, gripState, dt, oppLegIK, oppArmIK);
     this.opponentRig.getRacketHeadWorldTransform(this.oppCurrHeadPos, this.oppCurrHeadQuat);
+
+    if (this.opponentStroke && this.opponentImpactPending && this.oppHasPrevHead && dt > 0.0005) {
+      const oppTipSpd = measureRacketHeadTipSpeed(
+        this.oppPrevHeadPos,
+        this.oppPrevHeadQuat,
+        this.oppCurrHeadPos,
+        this.oppCurrHeadQuat,
+        dt
+      );
+      if (oppTipSpd > this.oppStrokePeakRacketSpeedMs) {
+        this.oppStrokePeakRacketSpeedMs = oppTipSpd;
+      }
+    }
 
     if (shouldFireImpact && this.opponentImpactPending) {
       this.opponentImpactPending = false;
@@ -1113,6 +1166,7 @@ export class MatchController {
         contactZone: oppContact.zone,
         contactU: oppContact.u,
         contactV: oppContact.v,
+        fatigue01: oppStamNow.fatiguePressure,
       };
       const isJumpSmashShot = this.opponentIsJump && this.opponentTargetShot === 'smash';
       const solved = solveShotVelocity(
@@ -1122,6 +1176,11 @@ export class MatchController {
         aiQuality,
         isJumpSmashShot,
         oppRealism
+      );
+      oppContact.racketSpeedMs = computeEffectiveImpactRacketSpeed(
+        Math.max(this.oppStrokePeakRacketSpeedMs, oppContact.racketSpeedMs),
+        solved.speedKmh,
+        oppContact.restitution
       );
       this.opponentIsJump = false;
       shuttle.launch(start, solved.velocity, 'opponent', this.opponentTargetShot);

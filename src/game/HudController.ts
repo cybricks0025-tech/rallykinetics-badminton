@@ -10,6 +10,7 @@ import type { RacketContactInfo } from '../physics/RacketContact.ts';
 import { AI_DIFFICULTIES, AI_STYLES, type AiDifficultyId, type AiStyleId } from './AiProfiles.ts';
 import type { BwfScoreSnapshot } from './BwfRules.ts';
 import type { ReplayFocus, ReplayStateInfo } from './ReplaySystem.ts';
+import type { StaminaSnapshot } from './StaminaSystem.ts';
 
 export type PoseLabCamPreset = 'side' | 'front' | 'grip';
 export type PoseLabSelection = StrokeId | 'ready' | 'fw_split' | 'fw_chasse' | 'fw_rear' | 'fw_lunge' | 'fw_bh_lunge';
@@ -71,6 +72,11 @@ export class HudController {
   private readonly liveSpeedEl = document.getElementById('hud-live-speed')!;
   private readonly apexEl = document.getElementById('hud-apex')!;
   private readonly rallyEl = document.getElementById('hud-rally')!;
+  private readonly staminaLabEl = document.getElementById('hud-stamina')!;
+  private readonly bwfStamP = document.getElementById('bwf-stam-p')!;
+  private readonly bwfStamO = document.getElementById('bwf-stam-o')!;
+  private readonly bwfTiredP = document.getElementById('bwf-tired-p')!;
+  private readonly bwfTiredO = document.getElementById('bwf-tired-o')!;
   private readonly toastEl = document.getElementById('hud-toast')!;
   private readonly toastTitleEl = document.getElementById('hud-toast-title')!;
   private readonly toastSubEl = document.getElementById('hud-toast-sub')!;
@@ -630,6 +636,20 @@ export class HudController {
   public setDynamicCamState(enabled: boolean): void {
     this.btnDynamicCam.classList.toggle('active', enabled);
     this.btnDynamicCam.textContent = enabled ? '動態鏡頭：開' : '動態鏡頭：關';
+  }
+
+  public updateStamina(playerSnap: StaminaSnapshot, oppSnap: StaminaSnapshot): void {
+    const pPct = Math.round(playerSnap.value);
+    const oPct = Math.round(oppSnap.value);
+    this.bwfStamP.style.width = `${pPct}%`;
+    this.bwfStamP.className = `bwf-stam-fill stam-${playerSnap.level}`;
+    this.bwfTiredP.classList.toggle('hidden', playerSnap.value >= 32);
+
+    this.bwfStamO.style.width = `${oPct}%`;
+    this.bwfStamO.className = `bwf-stam-fill stam-${oppSnap.level}`;
+    this.bwfTiredO.classList.toggle('hidden', oppSnap.value >= 32);
+
+    this.staminaLabEl.textContent = `${pPct}%`;
   }
 
   public setAiProfile(style: AiStyleId, difficulty: AiDifficultyId): void {

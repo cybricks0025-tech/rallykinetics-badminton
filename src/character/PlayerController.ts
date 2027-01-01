@@ -8,7 +8,9 @@ import {
   type TimingQuality,
 } from '../config/constants.ts';
 import {
+  computeEffectiveImpactRacketSpeed,
   evaluateClosestRacketContact,
+  measureRacketHeadTipSpeed,
   sweepRacketContact,
   type RacketContactInfo,
 } from '../physics/RacketContact.ts';
@@ -37,6 +39,7 @@ import {
 } from './RigAdapter.ts';
 import { sampleRecordedPoseClip } from './VideoPoseTracker.ts';
 import type { ServeBounds, ServeBox } from '../game/BwfRules.ts';
+import { StaminaController } from '../game/StaminaSystem.ts';
 import {
   PREP_POSES,
   READY_POSE,
@@ -85,6 +88,7 @@ export class PlayerController {
   private readonly builtInRig: HumanoidRig;
   public readonly grip = new GripController();
   public readonly footwork = new FootworkController();
+  public readonly stamina = new StaminaController();
   private readonly posture = new DynamicPostureLayer();
   private readonly inertializer = new PoseInertializer();
   private readonly contactShadow: ContactShadowHandle;
@@ -143,7 +147,7 @@ export class PlayerController {
   private ctxWideStretch = 0;
   private ctxUrgency = 0;
 
-  // Swept 3D racket-plane contact tracking
+  // Swept 3D racket-plane contact tracking + peak head speed during swing
   private readonly prevHeadPos = new Vector3();
   private readonly prevHeadQuat = new Quaternion();
   private readonly currHeadPos = new Vector3();
@@ -151,6 +155,9 @@ export class PlayerController {
   private readonly prevShuttlePos = new Vector3();
   private hasPrevHead = false;
   private hasPrevShuttle = false;
+  private strokePeakRacketSpeedMs = 0;
+  private rallyActive = true;
+  private rallyShotCount = 0;
 
   private squeakCooldown = 0;
   private currentPrepPose: SkeletonPose | null = null;
@@ -420,6 +427,7 @@ export class PlayerController {
     if (this.activeStroke || this.footwork.isLunging()) return;
     const biasX = MathUtils.clamp((targetX - this.position.x) * 0.5, -1, 1);
     this.footwork.triggerAutoSplitStep(biasX);
+    this.stamina.consumeBurst('split_step');
   }
 
   /** Active burst lunge bound to Space / Gamepad LB/RB for wide saves & net drops */
@@ -435,13 +443,24 @@ export class PlayerController {
       dx /= len;
       dz /= len;
     }
+    const mods = this.stamina.getModifiers();
+    this.stamina.consumeBurst('lunge');
     this.footwork.triggerBurstLunge(dx, dz);
-    this.velocity.x = dx * PLAYER.LUNGE_SPEED * 1.12;
-    this.velocity.z = dz * PLAYER.LUNGE_SPEED * 1.12;
+    this.velocity.x = dx * PLAYER.LUNGE_SPEED * 1.12 * mods.lungeSpeedScale;
+    this.velocity.z = dz * PLAYER.LUNGE_SPEED * 1.12 * mods.lungeSpeedScale;
     if (this.squeakCooldown <= 0) {
       this.onShoeSqueak();
       this.squeakCooldown = 0.55;
     }
+  }
+
+  public setRallyContext(inRally: boolean, rallyShots: number): void {
+    this.rallyActive = inRally;
+    this.rallyShotCount = rallyShots;
+  }
+
+  public recoverBetweenPoints(boost = 24): void {
+    this.stamina.recoverBetweenPoints(boost);
   }
 
   public setServeBounds(bounds: ServeBounds | null): void {
@@ -603,6 +622,7 @@ export class PlayerController {
     this.ctxUrgency = 0;
     this.hasPrevHead = false;
     this.hasPrevShuttle = false;
+    this.strokePeakRacketSpeedMs = 0;
     this.lastFootworkMode = 'idle';
     this.footwork.reset(this.position);
     this.posture.reset();
@@ -654,12 +674,14 @@ export class PlayerController {
     this.strokeU = Math.max(0.22, spec.impactU - 0.05);
     this.activeStrokeStartU = this.strokeU;
     this.activeStrokeDuration = spec.duration;
+    this.strokePeakRacketSpeedMs = 0;
     this.activeVideoClip = null;
     this.activeMocapDuration = null;
     this.activeMocapImpactU = null;
     this.hasPlannedImpact = false;
     this.impactPending = false;
     this.whooshPending = true;
+    this.strokePeakRacketSpeedMs = 0;
     this.isDiving = false;
     this.guideActive = false;
     this.serveBounds = null;
@@ -708,6 +730,8 @@ export class PlayerController {
     this.recoilVel = 0;
     this.torsionRecoilAngle = 0;
     this.torsionRecoilVel = 0;
+    this.strokePeakRacketSpeedMs = 0;
+    this.stamina.reset(100);
     this.position.set(PLAYER.READY_HOME_X, 0, PLAYER.READY_HOME_Z);
     this.velocity.set(0, 0, 0);
     this.activeStroke = null;
@@ -730,6 +754,7 @@ export class PlayerController {
     this.ctxUrgency = 0;
     this.hasPrevHead = false;
     this.hasPrevShuttle = false;
+    this.strokePeakRacketSpeedMs = 0;
     this.lastFootworkMode = 'idle';
     this.footwork.reset(this.position);
     this.posture.reset();
@@ -825,6 +850,8 @@ export class PlayerController {
       this.isDiving = true;
       this.diveSlideScuffPending = true;
       this.guideActive = false;
+      this.strokePeakRacketSpeedMs = 0;
+      this.stamina.consumeBurst('dive');
       this.pendingIntent = 'clear_lift';
       this.pendingShotType = 'lift';
       this.pendingQuality = 'stretch';
@@ -904,7 +931,11 @@ export class PlayerController {
         }
       } else if (intent === 'smash_drive') {
         shotType = 'smash';
-        isJump = heightY >= 2.05 && this.position.z < 6.2 && (quality === 'perfect' || quality === 'early');
+        isJump =
+          this.stamina.getModifiers().canJumpSmash &&
+          heightY >= 2.05 &&
+          this.position.z < 6.2 &&
+          (quality === 'perfect' || quality === 'early');
         strokeId = isJump ? 'fh_jump_smash' : 'fh_smash';
       } else if (intent === 'drop_net') {
         strokeId = 'fh_drop';
@@ -952,8 +983,11 @@ export class PlayerController {
       playerSpeedMs <= 4.1
     ) {
       isSuperSmash = true;
-      // Match jump vs standing smash height to the actual shuttle height so racket head meets the cork cleanly!
-      isJump = this.position.z < 6.15 && (ss?.optimalPoint.y ?? heightY) >= 2.45;
+      // Match jump vs standing smash height to the actual shuttle height (and gate jump on stamina!)
+      isJump =
+        this.stamina.getModifiers().canJumpSmash &&
+        this.position.z < 6.15 &&
+        (ss?.optimalPoint.y ?? heightY) >= 2.45;
       strokeId = isJump ? 'fh_jump_smash' : 'fh_smash';
     }
 
@@ -1049,6 +1083,14 @@ export class PlayerController {
     this.hasPlannedImpact = true;
     this.impactPending = true;
     this.whooshPending = true;
+    this.strokePeakRacketSpeedMs = 0;
+    this.stamina.consumeBurst(
+      isJump
+        ? 'jump_smash'
+        : shotType === 'drop' || shotType === 'net'
+          ? 'soft_stroke'
+          : 'heavy_stroke'
+    );
     this.pendingIntent = intent;
     this.pendingShotType = shotType;
     this.pendingQuality = quality;
@@ -1102,6 +1144,7 @@ export class PlayerController {
     this.hasPlannedImpact = false;
     this.impactPending = false;
     this.whooshPending = true;
+    this.strokePeakRacketSpeedMs = 0;
     this.isDiving = false;
     this.guideActive = false;
     this.inertializer.triggerTransition(0.10);
@@ -1130,13 +1173,15 @@ export class PlayerController {
     const normX = inputLen > 1 ? moveX / inputLen : moveX;
     const normZ = inputLen > 1 ? moveZ / inputLen : moveZ;
 
+    const stamMods = this.stamina.getModifiers();
     const recoveryFactor = this.recoveryTimer > 0 ? MathUtils.lerp(1.0, 0.68, this.recoveryTimer / 0.24) : 1.0;
     const maxSpeed =
       (this.footwork.hasSplitBoost() || this.footwork.isLunging()
         ? PLAYER.LUNGE_SPEED
         : PLAYER.BASE_SPEED) *
       (this.activeStroke ? 0.55 : 1.0) *
-      recoveryFactor;
+      recoveryFactor *
+      stamMods.speedScale;
     const pulse =
       inputLen > 0.05 && !this.activeStroke && !this.footwork.isLunging()
         ? this.footwork.getSpeedPulseMultiplier()
@@ -1149,10 +1194,11 @@ export class PlayerController {
     const accelRate = this.footwork.isLunging()
       ? 6.5 // carry burst lunge momentum briefly into braking plant
       : inputLen > 0.05
-        ? PLAYER.ACCEL
+        ? PLAYER.ACCEL * stamMods.accelScale
         : PLAYER.DECEL;
     this.velocity.x = MathUtils.lerp(this.velocity.x, targetVx, Math.min(1, accelRate * dt));
     this.velocity.z = MathUtils.lerp(this.velocity.z, targetVz, Math.min(1, accelRate * dt));
+    this.stamina.update(dt, Math.hypot(this.velocity.x, this.velocity.z), this.rallyActive, this.rallyShotCount);
 
     // Shoe squeak on sudden direction reversal (authentic court feel!)
     if (
@@ -1510,6 +1556,19 @@ export class PlayerController {
     this.rig.applyPose(this.currentPose, gripState, dt, activeLegIK, armIK);
     this.rig.getRacketHeadWorldTransform(this.currHeadPos, this.currHeadQuat);
 
+    if (this.activeStroke && this.impactPending && this.hasPrevHead && dt > 0.0005) {
+      const tipSpd = measureRacketHeadTipSpeed(
+        this.prevHeadPos,
+        this.prevHeadQuat,
+        this.currHeadPos,
+        this.currHeadQuat,
+        dt
+      );
+      if (tipSpd > this.strokePeakRacketSpeedMs) {
+        this.strokePeakRacketSpeedMs = tipSpd;
+      }
+    }
+
     // Swept 3D elliptical stringbed + frame contact detection
     if (this.activeStroke && this.impactPending) {
       const impactTarget = this.activeMocapImpactU ?? this.activeStroke.impactU;
@@ -1631,6 +1690,7 @@ export class PlayerController {
       contactZone: contact?.zone,
       contactU: contact?.u,
       contactV: contact?.v,
+      fatigue01: this.stamina.getModifiers().fatiguePressure,
     };
 
     const solved = solveShotVelocity(
@@ -1641,6 +1701,14 @@ export class PlayerController {
       this.pendingIsJump,
       realism
     );
+
+    if (contact) {
+      contact.racketSpeedMs = computeEffectiveImpactRacketSpeed(
+        Math.max(this.strokePeakRacketSpeedMs, contact.racketSpeedMs),
+        solved.speedKmh,
+        contact.restitution
+      );
+    }
 
     shuttle.launch(contactPos, solved.velocity, 'player', this.pendingShotType);
     this.triggerImpactRecoil(solved.speedKmh, contact, this.pendingIsSuperSmash);

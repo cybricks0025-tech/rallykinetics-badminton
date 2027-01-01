@@ -807,6 +807,7 @@ match = new MatchController(
   (x, z, serveBounds) => {
     player.placeAt(x, z);
     player.setServeBounds(serveBounds);
+    player.recoverBetweenPoints(24);
   },
   (playerWon, matchEnded) => {
     if (matchEnded) {
@@ -1033,6 +1034,10 @@ function animate(now: number): void {
     }
 
     shuttle.update(effectiveSimDt);
+    player.setRallyContext(
+      match.mode !== 'ai' || match.rules.phase === 'rally',
+      match.rallyCount
+    );
     player.update(effectiveSimDt, activeMoveX, activeMoveZ, shuttle);
     match.update(
       effectiveSimDt,
@@ -1113,7 +1118,8 @@ function animate(now: number): void {
   cameraRig.update(realDt, player.position, racketHandPos, shuttle.position, isPaused);
   renderer.render(scene, cameraRig.camera);
 
-  // Update HUD telemetry
+  // Update HUD telemetry & stamina bars
+  hud.updateStamina(player.stamina.getSnapshot(), match.getOpponentStaminaSnapshot());
   hud.updateTelemetry(
     realDt,
     player.grip.getInfo(),
@@ -1194,6 +1200,12 @@ requestAnimationFrame(animate);
   },
   getAiProfile() {
     return match.getAiProfile();
+  },
+  getStaminaState() {
+    return {
+      player: player.stamina.getSnapshot(),
+      opponent: match.getOpponentStaminaSnapshot(),
+    };
   },
   setPreset(preset: 'male' | 'female' | 'builtin') {
     if (preset === 'builtin') {

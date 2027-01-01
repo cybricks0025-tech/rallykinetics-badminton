@@ -41,6 +41,8 @@ export interface ShotRealismContext {
   contactU?: number;
   /** Normalized vertical stringbed contact coordinate (-1..+1) */
   contactV?: number;
+  /** Normalized fatigue pressure [0..1] from stamina depletion (0 = fresh) */
+  fatigue01?: number;
   /** Deterministic noise in [-1, 1] for tests; falls back to Math.random() * 2 - 1 */
   rngElev?: number;
   rngYaw?: number;
@@ -293,6 +295,7 @@ export function solveShotVelocity(
     realism?.timingOffsetSec !== undefined && quality !== 'perfect'
       ? MathUtils.clamp(Math.abs(timingOffsetSec) / 0.16, 0, 0.45)
       : 0;
+  const fatiguePressure = MathUtils.clamp(realism?.fatigue01 ?? 0, 0, 1);
   const qualitySeverity =
     quality === 'perfect' ? 0 : quality === 'early' ? 0.42 : quality === 'late' ? 0.62 : 0.92;
   const stress = isSuperSmash
@@ -302,7 +305,8 @@ export function solveShotVelocity(
           timingSeverity +
           (realism?.isDiving ? 0.18 : 0) +
           incomingPressure * 0.42 +
-          momentumPressure * 0.28,
+          momentumPressure * 0.28 +
+          fatiguePressure * 0.28,
         0,
         1.45
       );
@@ -411,6 +415,10 @@ export function solveShotVelocity(
         dYawDeg = rY * (2.8 * stress);
         errorReason = incomingPressure > 0.5 ? '高速來球壓迫 · 控球偏散' : '跑動擊球 · 穩定度下降';
       }
+    }
+
+    if (fatiguePressure > 0.05) {
+      speedMul *= 1 - fatiguePressure * 0.06;
     }
 
     // Physical stringbed / carbon-rim contact deflection (frame shank & off-center torque)

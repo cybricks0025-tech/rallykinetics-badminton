@@ -68,6 +68,43 @@ const _pPrev = new Vector3();
 const _pCurr = new Vector3();
 const _normal = new Vector3();
 
+/** Measures world-space linear speed (m/s) of the sweet-spot / upper racket head between two frames. */
+export function measureRacketHeadTipSpeed(
+  prevCenter: Vector3,
+  prevQuat: Quaternion,
+  currCenter: Vector3,
+  currQuat: Quaternion,
+  dt: number
+): number {
+  _localPt.set(0, RACKET_OVAL.HALF_LENGTH * 0.55, 0);
+  _pPrev.copy(_localPt).applyQuaternion(prevQuat).add(prevCenter);
+  _pCurr.copy(_localPt).applyQuaternion(currQuat).add(currCenter);
+  const safeDt = Math.max(1e-4, dt);
+  return MathUtils.clamp(_pCurr.distanceTo(_pPrev) / safeDt, 0, 68);
+}
+
+/**
+ * Reconciles live swept racket-head speed with real badminton COR energy transfer so the radar
+ * always displays authentic impact head speed instead of artificially low hit-stop/IK deltas.
+ */
+export function computeEffectiveImpactRacketSpeed(
+  measuredPeakMs: number,
+  launchSpeedKmh: number,
+  restitution: number
+): number {
+  const launchMs = Math.max(0, launchSpeedKmh / 3.6);
+  const effCor = 0.68 * MathUtils.clamp(restitution, 0.38, 1.0);
+  const corSpeedMs = launchMs / (1 + effCor);
+  return MathUtils.clamp(
+    Math.min(
+      Math.max(measuredPeakMs, corSpeedMs * 0.92),
+      Math.max(corSpeedMs * 1.18, 12.0)
+    ),
+    4.5,
+    64.0
+  );
+}
+
 function computeContactSpeedAndAngle(
   prevRacket: RacketPoseSample,
   currRacket: RacketPoseSample,
