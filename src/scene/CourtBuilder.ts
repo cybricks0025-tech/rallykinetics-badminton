@@ -53,6 +53,8 @@ export interface CourtVisualRefs {
   updateArena: (dt: number) => void;
   triggerNetRipple: (hitX: number, hitY: number, dirZ: number, strength?: number) => void;
   setHelpersVisible: (visible: boolean) => void;
+  setCourtEndsSwapped: (swapped: boolean) => void;
+  isCourtEndsSwapped: () => boolean;
 }
 
 // Deterministic pseudo-random helper for clean consistent arena detail
@@ -408,7 +410,11 @@ function createLedBannerTexture(anisotropy: number): CanvasTexture {
 }
 
 /** Dramatic backlit championship arena backdrop panel behind the far baseline. */
-function createArenaBackdropTexture(anisotropy: number): CanvasTexture {
+function createArenaBackdropTexture(
+  anisotropy: number,
+  endLabel = 'END A  ·  ARENA SHOW COURT 1',
+  accentHex = '#38bdf8'
+): CanvasTexture {
   const w = 1024;
   const h = 256;
   const canvas = document.createElement('canvas');
@@ -429,16 +435,16 @@ function createArenaBackdropTexture(anisotropy: number): CanvasTexture {
     ctx.fillRect(0, y, w, 4);
   }
 
-  // Soft centered emerald-cyan glow
+  // Soft centered glow tinted by active arena end (cool cyan for End A, warm amber for End B)
   const rad = ctx.createRadialGradient(w / 2, h * 0.55, 10, w / 2, h * 0.55, w * 0.42);
-  rad.addColorStop(0, 'rgba(14, 165, 233, 0.24)');
+  rad.addColorStop(0, accentHex === '#f59e0b' ? 'rgba(245, 158, 11, 0.22)' : 'rgba(14, 165, 233, 0.24)');
   rad.addColorStop(0.5, 'rgba(16, 185, 129, 0.10)');
   rad.addColorStop(1, 'rgba(4, 9, 20, 0)');
   ctx.fillStyle = rad;
   ctx.fillRect(0, 0, w, h);
 
   // Crisp glowing top/bottom accents
-  ctx.fillStyle = 'rgba(56, 189, 248, 0.65)';
+  ctx.fillStyle = accentHex;
   ctx.fillRect(0, 0, w, 4);
   ctx.fillStyle = 'rgba(16, 185, 129, 0.55)';
   ctx.fillRect(0, h - 4, w, 4);
@@ -449,9 +455,9 @@ function createArenaBackdropTexture(anisotropy: number): CanvasTexture {
   ctx.textBaseline = 'middle';
   ctx.fillText('RALLYKINETICS   CHAMPIONSHIPS', w / 2, h * 0.48);
 
-  ctx.fillStyle = 'rgba(52, 211, 153, 0.55)';
+  ctx.fillStyle = accentHex === '#f59e0b' ? 'rgba(253, 230, 138, 0.72)' : 'rgba(52, 211, 153, 0.62)';
   ctx.font = '700 18px system-ui, -apple-system, sans-serif';
-  ctx.fillText('BWF  WORLD  TOUR   ·   ARENA  SHOW  COURT  1', w / 2, h * 0.72);
+  ctx.fillText(`BWF  WORLD  TOUR   ·   ${endLabel}`, w / 2, h * 0.72);
 
   const tex = new CanvasTexture(canvas);
   tex.colorSpace = SRGBColorSpace;
@@ -800,12 +806,17 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   group.add(backBounce);
 
   // Tall backlit championship backdrop wall behind far baseline (eliminates empty black void)
-  const backdropWall = new Mesh(
-    new PlaneGeometry(18.5, 4.4),
-    new MeshBasicMaterial({ map: createArenaBackdropTexture(anisotropy) })
-  );
+  const backdropTexA = createArenaBackdropTexture(anisotropy, 'END A  ·  ARENA SHOW COURT 1', '#38bdf8');
+  const backdropTexB = createArenaBackdropTexture(anisotropy, 'END B  ·  ARENA SHOW COURT 1', '#f59e0b');
+  const backdropWallMat = new MeshBasicMaterial({ map: backdropTexA });
+  const backdropWall = new Mesh(new PlaneGeometry(18.5, 4.4), backdropWallMat);
   backdropWall.position.set(0, 2.7, -11.4);
   group.add(backdropWall);
+
+  // Orientation group rotates 180° around Y on BWF side-switch so umpire/service judge chairs swap sides authentically
+  const orientationGroup = new Group();
+  group.add(orientationGroup);
+  let courtEndsSwapped = false;
 
   // === 6. Pro Courtside Furniture: Umpire Chair, Service Judge & Gear Boxes ===
   const chairMetalMat = new MeshStandardMaterial({ color: '#475569', roughness: 0.30, metalness: 0.80 });
@@ -856,7 +867,7 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   );
   tabletScreen.position.set(0.26, 1.90, 0.14);
   umpireChair.add(tabletScreen);
-  group.add(umpireChair);
+  orientationGroup.add(umpireChair);
 
   // Service Judge Chair + official 1.15m acrylic height gauge
   const svcChair = new Group();
@@ -884,7 +895,7 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   );
   gaugeBar.position.set(-0.38, 1.15, 0.22);
   svcChair.add(gaugeBar);
-  group.add(svcChair);
+  orientationGroup.add(svcChair);
 
   // Sideline BWF equipment boxes, stacked shuttle tubes & water bottles
   const boxTex = createLabelPanelTexture('COURT 1', '#0f172a', '#f8fafc', '#0ea5e9');
@@ -901,17 +912,17 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
       gearBox.position.set(side * 4.98, 0.22, z);
       gearBox.castShadow = true;
       gearBox.receiveShadow = true;
-      group.add(gearBox);
+      orientationGroup.add(gearBox);
     }
     const tube = new Mesh(new CylinderGeometry(0.04, 0.04, 0.46, 10), tubeMat);
     tube.position.set(side * 4.92, 0.23, -1.9);
-    group.add(tube);
+    orientationGroup.add(tube);
     const tube2 = new Mesh(new CylinderGeometry(0.04, 0.04, 0.46, 10), tubeMat);
     tube2.position.set(side * 4.82, 0.23, -1.82);
-    group.add(tube2);
+    orientationGroup.add(tube2);
     const bottle = new Mesh(new CylinderGeometry(0.032, 0.032, 0.22, 8), bottleMat);
     bottle.position.set(side * 4.92, 0.55, 2.6);
-    group.add(bottle);
+    orientationGroup.add(bottle);
   }
 
   // === 7. 5-Tier Stadium Bowl + Instanced Spectators (2 Draw Calls) & Camera Flashes ===
@@ -1252,6 +1263,17 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
         landingMarker.visible = false;
         aimReticle.visible = false;
       }
+    },
+    setCourtEndsSwapped(swapped: boolean) {
+      courtEndsSwapped = swapped;
+      orientationGroup.rotation.y = swapped ? Math.PI : 0;
+      keyLight.position.x = swapped ? -4.2 : 4.2;
+      rimLight.position.x = swapped ? 5.5 : -5.5;
+      backdropWallMat.map = swapped ? backdropTexB : backdropTexA;
+      backdropWallMat.needsUpdate = true;
+    },
+    isCourtEndsSwapped() {
+      return courtEndsSwapped;
     },
   };
 }

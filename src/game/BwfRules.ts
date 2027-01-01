@@ -1,4 +1,5 @@
-import { COURT } from '../config/constants.ts';
+import { COURT, type ShotType } from '../config/constants.ts';
+import type { ContactZone } from '../physics/RacketContact.ts';
 
 export type Side = 'player' | 'opponent';
 
@@ -12,7 +13,25 @@ export type MatchPhase =
 
 export type ServeBox = 'right' | 'left';
 
-export type MatchCallout = 'GAME POINT' | 'MATCH POINT' | 'DEUCE' | 'INTERVAL' | null;
+export type MatchCallout = 'GAME POINT' | 'MATCH POINT' | 'DEUCE' | 'INTERVAL' | 'CHANGE ENDS' | null;
+
+export interface ShotWinnerCounts {
+  smash: number;
+  drive: number;
+  clear: number;
+  drop: number;
+  net: number;
+  lift: number;
+  ace: number;
+  opponentError: number;
+}
+
+export interface ContactZoneCounts {
+  superSweet: number;
+  sweet: number;
+  offCenter: number;
+  frame: number;
+}
 
 export interface GameScoreRecord {
   player: number;
@@ -41,6 +60,7 @@ export interface PointResult {
   gameEnded: boolean;
   matchEnded: boolean;
   isInterval: boolean;
+  sideSwitched: boolean;
   callout: MatchCallout;
 }
 
@@ -50,6 +70,16 @@ export interface MatchStats {
   peakSmashKmh: number;
   playerAces: number;
   playerPointsWon: number;
+  opponentPointsWon: number;
+  playerShotWinners: ShotWinnerCounts;
+  playerContactZones: ContactZoneCounts;
+  opponentContactZones: ContactZoneCounts;
+  superSmashes: number;
+  currentPlayerStreak: number;
+  maxPlayerStreak: number;
+  currentOpponentStreak: number;
+  maxOpponentStreak: number;
+  sideSwitchCount: number;
 }
 
 export interface BwfScoreSnapshot {
@@ -61,11 +91,51 @@ export interface BwfScoreSnapshot {
   completedGames: GameScoreRecord[];
   server: Side;
   serveBox: ServeBox;
+  endsSwapped: boolean;
   phase: MatchPhase;
   callout: MatchCallout;
   rallyCount: number;
   stats: MatchStats;
   winner: Side | null;
+}
+
+function createEmptyStats(): MatchStats {
+  return {
+    totalRallies: 0,
+    longestRally: 0,
+    peakSmashKmh: 0,
+    playerAces: 0,
+    playerPointsWon: 0,
+    opponentPointsWon: 0,
+    playerShotWinners: {
+      smash: 0,
+      drive: 0,
+      clear: 0,
+      drop: 0,
+      net: 0,
+      lift: 0,
+      ace: 0,
+      opponentError: 0,
+    },
+    playerContactZones: {
+      superSweet: 0,
+      sweet: 0,
+      offCenter: 0,
+      frame: 0,
+    },
+    opponentContactZones: {
+      superSweet: 0,
+      sweet: 0,
+      offCenter: 0,
+      frame: 0,
+    },
+    superSmashes: 0,
+    currentPlayerStreak: 0,
+    maxPlayerStreak: 0,
+    currentOpponentStreak: 0,
+    maxOpponentStreak: 0,
+    sideSwitchCount: 0,
+  };
 }
 
 /**
@@ -90,13 +160,9 @@ export class BwfMatchRules {
   public phase: MatchPhase = 'player_serve';
   public winner: Side | null = null;
   public rallyCount = 0;
-  public stats: MatchStats = {
-    totalRallies: 0,
-    longestRally: 0,
-    peakSmashKmh: 0,
-    playerAces: 0,
-    playerPointsWon: 0,
-  };
+  public endsSwapped = false;
+  public sideSwitchCount = 0;
+  public stats: MatchStats = createEmptyStats();
 
   private intervalShownThisGame = false;
   private lastCallout: MatchCallout = null;
@@ -112,15 +178,11 @@ export class BwfMatchRules {
     this.phase = firstServer === 'player' ? 'player_serve' : 'opponent_serve';
     this.winner = null;
     this.rallyCount = 0;
+    this.endsSwapped = false;
+    this.sideSwitchCount = 0;
     this.intervalShownThisGame = false;
     this.lastCallout = null;
-    this.stats = {
-      totalRallies: 0,
-      longestRally: 0,
-      peakSmashKmh: 0,
-      playerAces: 0,
-      playerPointsWon: 0,
-    };
+    this.stats = createEmptyStats();
   }
 
   public startNextGame(): void {
@@ -128,6 +190,9 @@ export class BwfMatchRules {
     this.opponentPoints = 0;
     this.gameNumber += 1;
     this.rallyCount = 0;
+    this.endsSwapped = !this.endsSwapped;
+    this.sideSwitchCount += 1;
+    this.stats.sideSwitchCount = this.sideSwitchCount;
     this.intervalShownThisGame = false;
     this.lastCallout = null;
     // Official BWF rule: winner of the previous game serves first in the next game
@@ -218,11 +283,23 @@ export class BwfMatchRules {
     }
   }
 
+  public recordContact(side: Side, zone: ContactZone, isSuperSmash = false): void {
+    const bucket = side === 'player' ? this.stats.playerContactZones : this.stats.opponentContactZones;
+    if (side === 'player' && isSuperSmash) {
+      bucket.superSweet += 1;
+      this.stats.superSmashes += 1;
+      return;
+    }
+    if (zone === 'sweet') bucket.sweet += 1;
+    else if (zone === 'off_center') bucket.offCenter += 1;
+    else bucket.frame += 1;
+  }
+
   private isWinningScore(a: number, b: number): boolean {
     return (a >= this.pointsToWin && a - b >= 2) || a >= this.maxCap;
   }
 
-  private computeCallout(isIntervalNow: boolean): MatchCallout {
+  private computeCallout(isIntervalNow: boolean, sideSwitchedNow = false): MatchCallout {
     if (this.phase === 'game_over' || this.phase === 'match_over') {
       return null;
     }
@@ -237,6 +314,7 @@ export class BwfMatchRules {
     if (pCanWinMatch || oCanWinMatch) return 'MATCH POINT';
     if (pCanWinGame || oCanWinGame) return 'GAME POINT';
     if (p >= 20 && o >= 20 && p === o) return 'DEUCE';
+    if (sideSwitchedNow) return 'CHANGE ENDS';
     if (isIntervalNow) return 'INTERVAL';
     return null;
   }
@@ -244,7 +322,13 @@ export class BwfMatchRules {
   public awardPoint(
     winner: Side,
     reason: string,
-    opts?: { isAce?: boolean; isServiceFault?: boolean; rallyShots?: number }
+    opts?: {
+      isAce?: boolean;
+      isServiceFault?: boolean;
+      rallyShots?: number;
+      winningShotType?: ShotType | null;
+      isOpponentError?: boolean;
+    }
   ): PointResult {
     const isAce = Boolean(opts?.isAce);
     const isServiceFault = Boolean(opts?.isServiceFault);
@@ -253,9 +337,29 @@ export class BwfMatchRules {
     if (winner === 'player') {
       this.playerPoints += 1;
       this.stats.playerPointsWon += 1;
-      if (isAce) this.stats.playerAces += 1;
+      this.stats.currentPlayerStreak += 1;
+      this.stats.currentOpponentStreak = 0;
+      if (this.stats.currentPlayerStreak > this.stats.maxPlayerStreak) {
+        this.stats.maxPlayerStreak = this.stats.currentPlayerStreak;
+      }
+      if (isAce) {
+        this.stats.playerAces += 1;
+        this.stats.playerShotWinners.ace += 1;
+      } else if (opts?.isOpponentError) {
+        this.stats.playerShotWinners.opponentError += 1;
+      } else if (opts?.winningShotType && opts.winningShotType in this.stats.playerShotWinners) {
+        this.stats.playerShotWinners[opts.winningShotType] += 1;
+      } else {
+        this.stats.playerShotWinners.opponentError += 1;
+      }
     } else {
       this.opponentPoints += 1;
+      this.stats.opponentPointsWon += 1;
+      this.stats.currentOpponentStreak += 1;
+      this.stats.currentPlayerStreak = 0;
+      if (this.stats.currentOpponentStreak > this.stats.maxOpponentStreak) {
+        this.stats.maxOpponentStreak = this.stats.currentOpponentStreak;
+      }
     }
 
     // Rally-point scoring: point winner serves next
@@ -299,7 +403,16 @@ export class BwfMatchRules {
       this.phase = 'point_pause';
     }
 
-    const callout = this.computeCallout(isInterval);
+    // Official BWF Law 8: deciding game (Game 3) changes ends when leading score hits 11
+    let sideSwitched = false;
+    if (isInterval && this.gameNumber === 3 && !gameEnded) {
+      this.endsSwapped = !this.endsSwapped;
+      this.sideSwitchCount += 1;
+      this.stats.sideSwitchCount = this.sideSwitchCount;
+      sideSwitched = true;
+    }
+
+    const callout = this.computeCallout(isInterval, sideSwitched);
     this.lastCallout = callout;
 
     return {
@@ -310,6 +423,7 @@ export class BwfMatchRules {
       gameEnded,
       matchEnded,
       isInterval,
+      sideSwitched,
       callout,
     };
   }
@@ -324,10 +438,16 @@ export class BwfMatchRules {
       completedGames: this.completedGames.map((g) => ({ ...g })),
       server: this.server,
       serveBox: this.getServeBox(this.server),
+      endsSwapped: this.endsSwapped,
       phase: this.phase,
       callout: this.lastCallout,
       rallyCount: this.rallyCount,
-      stats: { ...this.stats },
+      stats: {
+        ...this.stats,
+        playerShotWinners: { ...this.stats.playerShotWinners },
+        playerContactZones: { ...this.stats.playerContactZones },
+        opponentContactZones: { ...this.stats.opponentContactZones },
+      },
       winner: this.winner,
     };
   }

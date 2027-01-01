@@ -21,6 +21,7 @@
             <span class="bwf-brand-bar"></span>
             <span class="bwf-title">BWF SINGLES</span>
             <span id="bwf-game-label" class="bwf-game-label">第 1 局</span>
+            <span id="bwf-end-badge" class="bwf-end-badge" title="目前場地端位（局間與決勝局 11 分自動換邊）">A端</span>
           </div>
           <div class="bwf-head-right">
             <span id="bwf-callout" class="bwf-callout hidden">GAME POINT</span>
@@ -161,6 +162,7 @@
           </div>
           <div class="btn-row secondary-row">
             <button id="btn-lab-telemetry" title="切換顯示握拍與球速數據面板">數據面板</button>
+            <button id="btn-match-stats" title="檢視球路得分、命中分佈、最長連勝與耗體紀錄">比賽統計</button>
             <button id="btn-slowmo" title="快捷鍵 T">速度：1.0x (T)</button>
             <button id="btn-pause" title="快捷鍵 P">暫停 (P)</button>
             <button id="btn-grip" title="快捷鍵 G">握拍預覽 (G)</button>
@@ -331,10 +333,77 @@
             <div class="mstat"><span class="label">最長多拍</span><strong id="mstat-longest" class="mono">0 拍</strong></div>
             <div class="mstat"><span class="label">最高出拍</span><strong id="mstat-peak" class="mono">0 km/h</strong></div>
             <div class="mstat"><span class="label">發球 ACE</span><strong id="mstat-aces" class="mono">0</strong></div>
+            <div class="mstat"><span class="label">最長連勝</span><strong id="mstat-streak" class="mono">0 連分</strong></div>
+            <div class="mstat"><span class="label">甜區命中率</span><strong id="mstat-sweet-rate" class="mono">0%</strong></div>
           </div>
           <div class="match-actions">
+            <button id="btn-open-stats-from-modal" type="button">詳細數據統計</button>
             <button id="btn-rematch" class="btn-primary">再打一場 (R)</button>
             <button id="btn-to-drills">切回多球練習</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Detailed Match Analytics & Side-Switch Statistics Modal -->
+      <div id="match-stats-panel" class="match-modal hidden" role="dialog" aria-modal="true" aria-labelledby="stats-modal-title">
+        <div class="stats-card">
+          <div class="stats-head">
+            <div>
+              <div class="match-kicker">BWF MATCH ANALYTICS</div>
+              <h2 id="stats-modal-title" class="stats-title">比賽數據統計</h2>
+            </div>
+            <div class="stats-head-right">
+              <span id="stats-score-pill" class="stats-score-pill mono">第 1 局 · 0-0 · A端</span>
+              <button id="btn-stats-close" type="button" class="poselab-close">關閉</button>
+            </div>
+          </div>
+
+          <div class="stats-kpi-grid">
+            <div class="mstat"><span class="label">得分比（我 / AI）</span><strong id="st-pts" class="mono">0 / 0</strong></div>
+            <div class="mstat"><span class="label">最長連勝（我 / AI）</span><strong id="st-streak" class="mono">0 / 0</strong></div>
+            <div class="mstat"><span class="label">最長多拍 / 最高速</span><strong id="st-rally-speed" class="mono">0 拍 · 0 km/h</strong></div>
+            <div class="mstat"><span class="label">超級殺球 / 發球 ACE</span><strong id="st-super-ace" class="mono">0 / 0</strong></div>
+          </div>
+
+          <div class="stats-section">
+            <div class="stats-sec-head">
+              <span>我方拍面命中分佈</span>
+              <span id="st-zone-total" class="label mono">共 0 拍</span>
+            </div>
+            <div class="zone-stacked-bar" aria-label="拍面命中區間比例">
+              <div id="st-bar-super" class="zseg zseg-super" style="width:0%"></div>
+              <div id="st-bar-sweet" class="zseg zseg-sweet" style="width:0%"></div>
+              <div id="st-bar-off" class="zseg zseg-off" style="width:0%"></div>
+              <div id="st-bar-frame" class="zseg zseg-frame" style="width:0%"></div>
+            </div>
+            <div class="zone-legend">
+              <span><i class="zdot zdot-super"></i>超級甜區 <strong id="st-cnt-super" class="mono">0</strong></span>
+              <span><i class="zdot zdot-sweet"></i>甜區 <strong id="st-cnt-sweet" class="mono">0</strong></span>
+              <span><i class="zdot zdot-off"></i>偏心 <strong id="st-cnt-off" class="mono">0</strong></span>
+              <span><i class="zdot zdot-frame"></i>擦框 <strong id="st-cnt-frame" class="mono">0</strong></span>
+            </div>
+            <div id="st-opp-zones" class="stats-sub-note mono">AI 命中：甜區 0 · 偏心 0 · 擦框 0</div>
+          </div>
+
+          <div class="stats-section">
+            <div class="stats-sec-head">
+              <span>我方各球路得分分佈</span>
+              <span id="st-winners-total" class="label mono">總得分 0</span>
+            </div>
+            <div id="st-shot-bars" class="shot-bars-list"></div>
+          </div>
+
+          <div class="stats-section">
+            <div class="stats-sec-head">
+              <span>體力耗損與換邊紀錄</span>
+              <span id="st-switch-count" class="label mono">換邊 0 次</span>
+            </div>
+            <div class="stamina-metrics-grid">
+              <div class="mstat"><span class="label">我方累計耗體</span><strong id="st-p-drain" class="mono">0%</strong></div>
+              <div class="mstat"><span class="label">AI 累計耗體</span><strong id="st-o-drain" class="mono">0%</strong></div>
+              <div class="mstat"><span class="label">我方最低體力</span><strong id="st-p-min" class="mono">100%</strong></div>
+              <div class="mstat"><span class="label">魚躍 / 跳殺</span><strong id="st-p-bursts" class="mono">0 / 0</strong></div>
+            </div>
           </div>
         </div>
       </div>

@@ -159,7 +159,12 @@ const player = new PlayerController(
     }
     // Only advance rally shot counter for return strokes (serves manage rallyCount in handlePlayerServe)
     if (!result.qualityLabel.startsWith('發球')) {
-      match.notifyPlayerShot(result.speedKmh);
+      match.notifyPlayerShot(
+        result.speedKmh,
+        result.shotType,
+        result.contactInfo?.zone,
+        result.isSuperSmash
+      );
     }
     if (result.isSuperSmash) {
       hud.showToast(
@@ -197,7 +202,30 @@ const applyMode = (mode: DrillMode) => {
 
 const syncTouchSuppression = () => {
   const matchOver = match?.mode === 'ai' && match?.rules.phase === 'match_over';
-  touchControls.setSuppressed(poseLabOpen || mocapPanelOpen || replay.isActive() || Boolean(matchOver));
+  const statsOpen = hud ? hud.isMatchStatsOpen() : false;
+  touchControls.setSuppressed(
+    poseLabOpen || mocapPanelOpen || replay.isActive() || statsOpen || Boolean(matchOver)
+  );
+};
+
+const refreshMatchStatsUi = () => {
+  hud.updateMatchStats(
+    match.rules.getSnapshot(),
+    player.stamina.getMetrics(),
+    match.getOpponentStaminaMetrics()
+  );
+};
+
+const setMatchStatsOpen = (open: boolean) => {
+  hud.setMatchStatsOpen(open);
+  if (open) {
+    refreshMatchStatsUi();
+  }
+  syncTouchSuppression();
+};
+
+const toggleMatchStats = () => {
+  setMatchStatsOpen(!hud.isMatchStatsOpen());
 };
 
 const setTouchMode = (enabled: boolean, persist = true) => {
@@ -791,6 +819,8 @@ hud = new HudController({
     const { style } = match.getAiProfile();
     applyAiProfile(style, difficulty, true, true);
   },
+  onToggleMatchStats: toggleMatchStats,
+  onCloseMatchStats: () => setMatchStatsOpen(false),
 });
 
 match = new MatchController(
@@ -801,6 +831,9 @@ match = new MatchController(
   (targetPos) => player.triggerAutoSplitStep(targetPos.x),
   (snapshot) => {
     hud.updateScoreboard(snapshot, match.mode === 'ai');
+    if (hud.isMatchStatsOpen()) {
+      refreshMatchStatsUi();
+    }
     touchControls.setServeMode(match.isWaitingForPlayerServe());
     syncTouchSuppression();
   },
@@ -819,7 +852,19 @@ match = new MatchController(
   (isServeReady) => player.setServeReady(isServeReady),
   (contact) => hud.showContactRadar('ai', contact, false),
   (pos, shotType, quality, launchVel, contactZone) =>
-    shuttleVisual.triggerImpactBurst(pos, shotType, quality, launchVel, false, contactZone, 0.76)
+    shuttleVisual.triggerImpactBurst(pos, shotType, quality, launchVel, false, contactZone, 0.76),
+  (endsSwapped, reason) => {
+    courtRefs.setCourtEndsSwapped(endsSwapped);
+    if (reason === 'new_match') {
+      player.stamina.reset(100);
+    } else if (reason === 'new_game') {
+      player.stamina.restoreFullForNewGame();
+      cameraRig.triggerSideSwitchSweep(endsSwapped);
+    } else if (reason === 'deciding_interval') {
+      player.recoverBetweenPoints(40);
+      cameraRig.triggerSideSwitchSweep(endsSwapped);
+    }
+  }
 );
 
 hud.setHelpersEnabled(helpersEnabled);
@@ -912,8 +957,12 @@ function animate(now: number): void {
 
   if (frame.toggleReplayPressed) toggleReplay();
   if (frame.toggleMutePressed) toggleAudio();
-  if (frame.escapePressed && replay.isActive()) {
-    exitReplay();
+  if (frame.escapePressed) {
+    if (hud.isMatchStatsOpen()) {
+      setMatchStatsOpen(false);
+    } else if (replay.isActive()) {
+      exitReplay();
+    }
   }
 
   // Interactive 360° Free-Orbit Slow-Mo Frame-Stepping Replay Mode
@@ -1205,7 +1254,42 @@ requestAnimationFrame(animate);
     return {
       player: player.stamina.getSnapshot(),
       opponent: match.getOpponentStaminaSnapshot(),
+      playerMetrics: player.stamina.getMetrics(),
+      opponentMetrics: match.getOpponentStaminaMetrics(),
     };
+  },
+  toggleMatchStats(open?: boolean) {
+    const next = open !== undefined ? Boolean(open) : !hud.isMatchStatsOpen();
+    setMatchStatsOpen(next);
+  },
+  getMatchStats() {
+    return {
+      snapshot: match.rules.getSnapshot(),
+      playerStamina: player.stamina.getMetrics(),
+      opponentStamina: match.getOpponentStaminaMetrics(),
+      endsSwapped: courtRefs.isCourtEndsSwapped(),
+    };
+  },
+  simulateSideSwitch(reason: 'new_game' | 'deciding_interval' = 'new_game') {
+    const next = !match.rules.endsSwapped;
+    match.rules.endsSwapped = next;
+    match.rules.sideSwitchCount += 1;
+    match.rules.stats.sideSwitchCount = match.rules.sideSwitchCount;
+    courtRefs.setCourtEndsSwapped(next);
+    cameraRig.triggerSideSwitchSweep(next);
+    if (reason === 'new_game') {
+      player.stamina.restoreFullForNewGame();
+    } else {
+      player.recoverBetweenPoints(40);
+    }
+    hud.updateScoreboard(match.rules.getSnapshot(), match.mode === 'ai');
+    if (hud.isMatchStatsOpen()) refreshMatchStatsUi();
+    hud.showToast(
+      reason === 'deciding_interval' ? '決勝局 11 分換邊' : '局間換邊 · CHANGE ENDS',
+      next ? '已切換至 B 端（主審移至右側）' : '已切換回 A 端（主審移至左側）',
+      'info'
+    );
+    return { endsSwapped: next, sideSwitchCount: match.rules.sideSwitchCount };
   },
   setPreset(preset: 'male' | 'female' | 'builtin') {
     if (preset === 'builtin') {

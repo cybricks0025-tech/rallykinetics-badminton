@@ -10,7 +10,7 @@ import type { RacketContactInfo } from '../physics/RacketContact.ts';
 import { AI_DIFFICULTIES, AI_STYLES, type AiDifficultyId, type AiStyleId } from './AiProfiles.ts';
 import type { BwfScoreSnapshot } from './BwfRules.ts';
 import type { ReplayFocus, ReplayStateInfo } from './ReplaySystem.ts';
-import type { StaminaSnapshot } from './StaminaSystem.ts';
+import type { StaminaMetrics, StaminaSnapshot } from './StaminaSystem.ts';
 
 export type PoseLabCamPreset = 'side' | 'front' | 'grip';
 export type PoseLabSelection = StrokeId | 'ready' | 'fw_split' | 'fw_chasse' | 'fw_rear' | 'fw_lunge' | 'fw_bh_lunge';
@@ -62,6 +62,8 @@ export interface HudCallbacks {
   onReplayExit?: () => void;
   onSelectAiStyle?: (style: AiStyleId) => void;
   onSelectAiDifficulty?: (difficulty: AiDifficultyId) => void;
+  onToggleMatchStats?: () => void;
+  onCloseMatchStats?: () => void;
 }
 
 export class HudController {
@@ -152,6 +154,7 @@ export class HudController {
   // BWF Broadcast Scoreboard, Drawer, Service Prompt & Match Result Modal
   private readonly bwfScoreboard = document.getElementById('bwf-scoreboard')!;
   private readonly bwfGameLabel = document.getElementById('bwf-game-label')!;
+  private readonly bwfEndBadge = document.getElementById('bwf-end-badge')!;
   private readonly bwfCallout = document.getElementById('bwf-callout')!;
   private readonly bwfRally = document.getElementById('bwf-rally')!;
   private readonly bwfServeP = document.getElementById('bwf-serve-p')!;
@@ -173,6 +176,32 @@ export class HudController {
   private readonly aiStyleButtons = Array.from(document.querySelectorAll('#ai-style-buttons button'));
   private readonly aiDiffButtons = Array.from(document.querySelectorAll('#ai-diff-buttons button'));
   private readonly btnLabTelemetry = document.getElementById('btn-lab-telemetry')!;
+  private readonly btnMatchStats = document.getElementById('btn-match-stats')!;
+  private readonly matchStatsPanel = document.getElementById('match-stats-panel')!;
+  private readonly btnStatsClose = document.getElementById('btn-stats-close')!;
+  private readonly btnOpenStatsFromModal = document.getElementById('btn-open-stats-from-modal')!;
+  private readonly statsScorePill = document.getElementById('stats-score-pill')!;
+  private readonly stPts = document.getElementById('st-pts')!;
+  private readonly stStreak = document.getElementById('st-streak')!;
+  private readonly stRallySpeed = document.getElementById('st-rally-speed')!;
+  private readonly stSuperAce = document.getElementById('st-super-ace')!;
+  private readonly stZoneTotal = document.getElementById('st-zone-total')!;
+  private readonly stBarSuper = document.getElementById('st-bar-super')!;
+  private readonly stBarSweet = document.getElementById('st-bar-sweet')!;
+  private readonly stBarOff = document.getElementById('st-bar-off')!;
+  private readonly stBarFrame = document.getElementById('st-bar-frame')!;
+  private readonly stCntSuper = document.getElementById('st-cnt-super')!;
+  private readonly stCntSweet = document.getElementById('st-cnt-sweet')!;
+  private readonly stCntOff = document.getElementById('st-cnt-off')!;
+  private readonly stCntFrame = document.getElementById('st-cnt-frame')!;
+  private readonly stOppZones = document.getElementById('st-opp-zones')!;
+  private readonly stWinnersTotal = document.getElementById('st-winners-total')!;
+  private readonly stShotBars = document.getElementById('st-shot-bars')!;
+  private readonly stSwitchCount = document.getElementById('st-switch-count')!;
+  private readonly stPDrain = document.getElementById('st-p-drain')!;
+  private readonly stODrain = document.getElementById('st-o-drain')!;
+  private readonly stPMin = document.getElementById('st-p-min')!;
+  private readonly stPBursts = document.getElementById('st-p-bursts')!;
   private readonly servePrompt = document.getElementById('hud-serve-prompt')!;
   private readonly serveText = document.getElementById('hud-serve-text')!;
   private readonly matchModal = document.getElementById('match-result-modal')!;
@@ -183,6 +212,8 @@ export class HudController {
   private readonly mstatLongest = document.getElementById('mstat-longest')!;
   private readonly mstatPeak = document.getElementById('mstat-peak')!;
   private readonly mstatAces = document.getElementById('mstat-aces')!;
+  private readonly mstatStreak = document.getElementById('mstat-streak')!;
+  private readonly mstatSweetRate = document.getElementById('mstat-sweet-rate')!;
   private readonly btnRematch = document.getElementById('btn-rematch')!;
   private readonly btnToDrills = document.getElementById('btn-to-drills')!;
   private readonly contactRadarEl = document.getElementById('contact-radar')!;
@@ -230,6 +261,12 @@ export class HudController {
       this.showLabTelemetryInMatch = !this.showLabTelemetryInMatch;
       this.labTelemetryPanel.classList.toggle('hidden', !this.showLabTelemetryInMatch);
       this.btnLabTelemetry.classList.toggle('active', this.showLabTelemetryInMatch);
+    });
+    this.btnMatchStats.addEventListener('click', () => callbacks.onToggleMatchStats?.());
+    this.btnOpenStatsFromModal.addEventListener('click', () => callbacks.onToggleMatchStats?.());
+    this.btnStatsClose.addEventListener('click', () => callbacks.onCloseMatchStats?.());
+    this.matchStatsPanel.addEventListener('click', (e) => {
+      if (e.target === this.matchStatsPanel) callbacks.onCloseMatchStats?.();
     });
     this.btnRematch.addEventListener('click', () => callbacks.onRematch?.());
     this.btnToDrills.addEventListener('click', () => callbacks.onSwitchToDrills?.());
@@ -342,7 +379,18 @@ export class HudController {
     const poseOpen = !this.poseLabPanel.classList.contains('hidden');
     const mocapOpen = !this.mocapPanel.classList.contains('hidden');
     const replayOpen = !this.replayDeckEl.classList.contains('hidden');
-    document.body.classList.toggle('overlay-panel-open', poseOpen || mocapOpen || replayOpen);
+    const statsOpen = !this.matchStatsPanel.classList.contains('hidden');
+    document.body.classList.toggle('overlay-panel-open', poseOpen || mocapOpen || replayOpen || statsOpen);
+  }
+
+  public setMatchStatsOpen(open: boolean): void {
+    this.matchStatsPanel.classList.toggle('hidden', !open);
+    this.btnMatchStats.classList.toggle('active', open);
+    this.syncModalOverlayClass();
+  }
+
+  public isMatchStatsOpen(): boolean {
+    return !this.matchStatsPanel.classList.contains('hidden');
   }
 
   public setPoseLabOpen(open: boolean): void {
@@ -461,6 +509,8 @@ export class HudController {
 
     this.bwfScoreboard.classList.remove('hidden');
     this.bwfGameLabel.textContent = `第 ${snapshot.gameNumber} 局`;
+    this.bwfEndBadge.textContent = snapshot.endsSwapped ? 'B端 ⇄' : 'A端';
+    this.bwfEndBadge.classList.toggle('swapped', snapshot.endsSwapped);
     this.bwfPtsP.textContent = String(snapshot.playerPoints);
     this.bwfPtsO.textContent = String(snapshot.opponentPoints);
     this.bwfGamesP.textContent = String(snapshot.playerGames);
@@ -484,12 +534,13 @@ export class HudController {
       this.bwfHistO.appendChild(co);
     }
 
-    // Callout badge (GAME POINT / MATCH POINT / DEUCE / INTERVAL)
+    // Callout badge (GAME POINT / MATCH POINT / DEUCE / INTERVAL / CHANGE ENDS)
     if (snapshot.callout) {
       this.bwfCallout.textContent = snapshot.callout;
       this.bwfCallout.className = 'bwf-callout';
       if (snapshot.callout === 'MATCH POINT') this.bwfCallout.classList.add('match-point');
       else if (snapshot.callout === 'DEUCE') this.bwfCallout.classList.add('deuce');
+      else if (snapshot.callout === 'CHANGE ENDS') this.bwfCallout.classList.add('change-ends');
     } else {
       this.bwfCallout.className = 'bwf-callout hidden';
     }
@@ -527,10 +578,75 @@ export class HudController {
       this.mstatLongest.textContent = `${snapshot.stats.longestRally} 拍`;
       this.mstatPeak.textContent = `${Math.round(snapshot.stats.peakSmashKmh)} km/h`;
       this.mstatAces.textContent = String(snapshot.stats.playerAces);
+      this.mstatStreak.textContent = `${snapshot.stats.maxPlayerStreak} 連分`;
+      const pz = snapshot.stats.playerContactZones;
+      const pTotal = pz.superSweet + pz.sweet + pz.offCenter + pz.frame;
+      const sweetRate = pTotal > 0 ? Math.round(((pz.superSweet + pz.sweet) / pTotal) * 100) : 0;
+      this.mstatSweetRate.textContent = `${sweetRate}%`;
       this.matchModal.classList.remove('hidden');
     } else {
       this.matchModal.classList.add('hidden');
     }
+  }
+
+  public updateMatchStats(
+    snapshot: BwfScoreSnapshot,
+    playerStam: StaminaMetrics,
+    oppStam: StaminaMetrics
+  ): void {
+    const endLabel = snapshot.endsSwapped ? 'B端 ⇄' : 'A端';
+    this.statsScorePill.textContent = `第 ${snapshot.gameNumber} 局 · ${snapshot.playerPoints}-${snapshot.opponentPoints} · ${endLabel}`;
+    this.stPts.textContent = `${snapshot.stats.playerPointsWon} / ${snapshot.stats.opponentPointsWon}`;
+    this.stStreak.textContent = `${snapshot.stats.maxPlayerStreak} / ${snapshot.stats.maxOpponentStreak}`;
+    this.stRallySpeed.textContent = `${snapshot.stats.longestRally} 拍 · ${Math.round(snapshot.stats.peakSmashKmh)} km/h`;
+    this.stSuperAce.textContent = `${snapshot.stats.superSmashes} / ${snapshot.stats.playerAces}`;
+
+    const pz = snapshot.stats.playerContactZones;
+    const pTotal = pz.superSweet + pz.sweet + pz.offCenter + pz.frame;
+    this.stZoneTotal.textContent = `共 ${pTotal} 拍`;
+    const pct = (n: number) => (pTotal > 0 ? `${((n / pTotal) * 100).toFixed(1)}%` : '0%');
+    this.stBarSuper.style.width = pct(pz.superSweet);
+    this.stBarSweet.style.width = pct(pz.sweet);
+    this.stBarOff.style.width = pct(pz.offCenter);
+    this.stBarFrame.style.width = pct(pz.frame);
+    this.stCntSuper.textContent = String(pz.superSweet);
+    this.stCntSweet.textContent = String(pz.sweet);
+    this.stCntOff.textContent = String(pz.offCenter);
+    this.stCntFrame.textContent = String(pz.frame);
+
+    const oz = snapshot.stats.opponentContactZones;
+    this.stOppZones.textContent = `AI 命中：甜區 ${oz.sweet} · 偏心 ${oz.offCenter} · 擦框 ${oz.frame}`;
+
+    const sw = snapshot.stats.playerShotWinners;
+    const rows: { label: string; count: number; cls: string }[] = [
+      { label: '殺球', count: sw.smash, cls: 'fill-smash' },
+      { label: '平抽', count: sw.drive, cls: 'fill-drive' },
+      { label: '高遠', count: sw.clear, cls: 'fill-clear' },
+      { label: '切球', count: sw.drop, cls: 'fill-drop' },
+      { label: '網前', count: sw.net, cls: 'fill-net' },
+      { label: '挑球', count: sw.lift, cls: 'fill-lift' },
+      { label: '發球 ACE', count: sw.ace, cls: 'fill-ace' },
+      { label: '對手失誤', count: sw.opponentError, cls: 'fill-err' },
+    ];
+    const maxCount = Math.max(1, ...rows.map((r) => r.count));
+    this.stWinnersTotal.textContent = `總得分 ${snapshot.stats.playerPointsWon}`;
+    this.stShotBars.innerHTML = '';
+    for (const r of rows) {
+      const row = document.createElement('div');
+      row.className = 'shot-bar-row';
+      const w = (r.count / maxCount) * 100;
+      row.innerHTML =
+        `<span class="shot-bar-label">${r.label}</span>` +
+        `<div class="shot-bar-track"><div class="shot-bar-fill ${r.cls}" style="width:${w.toFixed(1)}%"></div></div>` +
+        `<span class="shot-bar-val mono">${r.count}</span>`;
+      this.stShotBars.appendChild(row);
+    }
+
+    this.stSwitchCount.textContent = `換邊 ${snapshot.stats.sideSwitchCount} 次`;
+    this.stPDrain.textContent = `${Math.round(playerStam.totalDrained)}%`;
+    this.stODrain.textContent = `${Math.round(oppStam.totalDrained)}%`;
+    this.stPMin.textContent = `${Math.round(playerStam.minObserved)}%`;
+    this.stPBursts.textContent = `${playerStam.diveCount} / ${playerStam.jumpSmashCount}`;
   }
 
   public setCameraLabel(mode: CameraMode): void {

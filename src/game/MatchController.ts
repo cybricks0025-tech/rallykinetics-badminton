@@ -49,7 +49,9 @@ import {
   type ServeBounds,
   type Side,
 } from './BwfRules.ts';
-import { StaminaController, type StaminaSnapshot } from './StaminaSystem.ts';
+import { StaminaController, type StaminaMetrics, type StaminaSnapshot } from './StaminaSystem.ts';
+
+export type SideSwitchReason = 'new_match' | 'new_game' | 'deciding_interval';
 
 export class MatchController {
   public mode: DrillMode = 'clear';
@@ -63,6 +65,7 @@ export class MatchController {
   private rallyPointResolved = false;
   private isServeShot = false;
   private phaseTimer = 0;
+  private lastPlayerShotType: ShotType | null = null;
 
   private opponentRig: ICharacterRig;
   private readonly builtInOpponentRig: HumanoidRig;
@@ -122,6 +125,7 @@ export class MatchController {
     launchVel: Vector3,
     contactZone: ContactZone
   ) => void;
+  private readonly onSideSwitch?: (endsSwapped: boolean, reason: SideSwitchReason) => void;
 
   constructor(
     scene: Scene,
@@ -139,7 +143,8 @@ export class MatchController {
       quality: TimingQuality,
       launchVel: Vector3,
       contactZone: ContactZone
-    ) => void
+    ) => void,
+    onSideSwitch?: (endsSwapped: boolean, reason: SideSwitchReason) => void
   ) {
     this.builtInOpponentRig = new HumanoidRig(scene, true);
     this.opponentRig = this.builtInOpponentRig;
@@ -157,6 +162,7 @@ export class MatchController {
     this.onPlayerServeState = onPlayerServeState;
     this.onOpponentContact = onOpponentContact;
     this.onOpponentShotVisual = onOpponentShotVisual;
+    this.onSideSwitch = onSideSwitch;
     this.syncOpponentEnduranceScale();
   }
 
@@ -170,6 +176,10 @@ export class MatchController {
 
   public getOpponentStaminaSnapshot(): StaminaSnapshot {
     return this.opponentStamina.getSnapshot();
+  }
+
+  public getOpponentStaminaMetrics(): StaminaMetrics {
+    return this.opponentStamina.getMetrics();
   }
 
   public setOpponentRig(rig: ICharacterRig): void {
@@ -295,6 +305,7 @@ export class MatchController {
     this.preSplitFired = false;
     this.rallyPointResolved = false;
     this.isServeShot = false;
+    this.lastPlayerShotType = null;
     shuttle.stop();
 
     if (mode === 'ai') {
@@ -313,6 +324,8 @@ export class MatchController {
     this.rallyCount = 0;
     this.rallyPointResolved = false;
     this.isServeShot = false;
+    this.lastPlayerShotType = null;
+    this.onSideSwitch?.(false, 'new_match');
     this.prepareServePositions(shuttle);
   }
 
@@ -326,14 +339,26 @@ export class MatchController {
       return;
     }
     if (this.rules.phase === 'game_over') {
-      this.rules.startNextGame();
+      this.beginNextGameWithSwitch();
     }
     this.rules.phase = this.rules.server === 'player' ? 'player_serve' : 'opponent_serve';
     this.rallyCount = 0;
     this.rules.rallyCount = 0;
     this.rallyPointResolved = false;
     this.isServeShot = false;
+    this.lastPlayerShotType = null;
     this.prepareServePositions(shuttle);
+  }
+
+  private beginNextGameWithSwitch(): void {
+    this.rules.startNextGame();
+    this.opponentStamina.restoreFullForNewGame();
+    this.onSideSwitch?.(this.rules.endsSwapped, 'new_game');
+    this.onToast(
+      '局間換邊 · CHANGE ENDS',
+      `第 ${this.rules.gameNumber} 局 · 體力完全恢復`,
+      'info'
+    );
   }
 
   public prepareServePositions(shuttle: ShuttlePhysics): void {
@@ -368,6 +393,7 @@ export class MatchController {
     this.onPlayerServeState?.(this.rules.phase === 'player_serve');
     this.rallyPointResolved = false;
     this.isServeShot = false;
+    this.lastPlayerShotType = null;
     this.phaseTimer = this.rules.phase === 'opponent_serve' ? 0.95 : 0;
 
     shuttle.stop();
@@ -400,7 +426,11 @@ export class MatchController {
     this.rallyPointResolved = false;
     this.rallyCount = 1;
     this.rules.rallyCount = 1;
+    this.lastPlayerShotType = result.shotType;
     this.rules.recordShot(result.speedKmh);
+    if (result.contactInfo?.zone) {
+      this.rules.recordContact('player', result.contactInfo.zone, false);
+    }
     this.onScoreUpdate?.(this.rules.getSnapshot());
     return true;
   }
@@ -414,12 +444,21 @@ export class MatchController {
     this.launchFeed(shuttle);
   }
 
-  public notifyPlayerShot(speedKmh?: number): void {
+  public notifyPlayerShot(
+    speedKmh?: number,
+    shotType?: ShotType,
+    contactZone?: ContactZone,
+    isSuperSmash = false
+  ): void {
     this.isServeShot = false;
+    if (shotType) this.lastPlayerShotType = shotType;
     this.rallyCount++;
     if (this.mode === 'ai') {
       this.rules.rallyCount = this.rallyCount;
       this.rules.recordShot(speedKmh);
+      if (contactZone) {
+        this.rules.recordContact('player', contactZone, isSuperSmash);
+      }
       this.onScoreUpdate?.(this.rules.getSnapshot());
     }
   }
@@ -472,7 +511,12 @@ export class MatchController {
       reason = hitter === 'player' ? '我方出界 OUT' : '對手出界 OUT';
     }
 
-    this.applyAwardedPoint(winner, reason, { isAce, isServiceFault });
+    this.applyAwardedPoint(winner, reason, {
+      isAce,
+      isServiceFault,
+      winningShotType: hitter === 'player' ? this.lastPlayerShotType : null,
+      isOpponentError: winner === 'player' && hitter === 'opponent',
+    });
   }
 
   public notifyNetHit(lastHitter: string = 'player'): void {
@@ -495,22 +539,38 @@ export class MatchController {
       : hitter === 'player'
         ? '我方掛網失分'
         : '對手掛網得分';
-    this.applyAwardedPoint(winner, reason, { isServiceFault: this.isServeShot });
+    this.applyAwardedPoint(winner, reason, {
+      isServiceFault: this.isServeShot,
+      isOpponentError: winner === 'player',
+    });
   }
 
   private applyAwardedPoint(
     winner: Side,
     reason: string,
-    opts?: { isAce?: boolean; isServiceFault?: boolean }
+    opts?: {
+      isAce?: boolean;
+      isServiceFault?: boolean;
+      winningShotType?: ShotType | null;
+      isOpponentError?: boolean;
+    }
   ): void {
     const res = this.rules.awardPoint(winner, reason, {
       isAce: opts?.isAce,
       isServiceFault: opts?.isServiceFault,
       rallyShots: this.rallyCount,
+      winningShotType: opts?.winningShotType,
+      isOpponentError: opts?.isOpponentError,
     });
     this.rallyCount = 0;
     this.isServeShot = false;
-    this.phaseTimer = res.matchEnded ? 0 : res.gameEnded ? 2.2 : 1.35;
+    this.lastPlayerShotType = null;
+    this.phaseTimer = res.matchEnded ? 0 : res.gameEnded ? 2.2 : res.sideSwitched ? 2.1 : 1.35;
+
+    if (res.sideSwitched) {
+      this.opponentStamina.recoverBetweenPoints(40);
+      this.onSideSwitch?.(this.rules.endsSwapped, 'deciding_interval');
+    }
 
     this.onPointSound?.(winner === 'player', res.matchEnded);
     this.onScoreUpdate?.(this.rules.getSnapshot(), res);
@@ -527,6 +587,12 @@ export class MatchController {
         winner === 'player' ? '拿下此局！GAME' : '對手拿下此局',
         `${scoreText} · ${reason}`,
         winner === 'player' ? 'in' : 'out'
+      );
+    } else if (res.sideSwitched) {
+      this.onToast(
+        `決勝局 11 分換邊 · ${scoreText}`,
+        'CHANGE ENDS · 雙方場地對調並短暫回氣',
+        'info'
       );
     } else {
       const prefix = winner === 'player' ? '我方得分' : '對手得分';
@@ -695,7 +761,7 @@ export class MatchController {
     } else if (this.rules.phase === 'game_over') {
       this.phaseTimer -= dt;
       if (this.phaseTimer <= 0) {
-        this.rules.startNextGame();
+        this.beginNextGameWithSwitch();
         this.prepareServePositions(shuttle);
       }
     }
@@ -1189,6 +1255,7 @@ export class MatchController {
       this.rallyCount++;
       this.rules.rallyCount = this.rallyCount;
       this.rules.recordShot(solved.speedKmh);
+      this.rules.recordContact('opponent', oppContact.zone, false);
       this.onScoreUpdate?.(this.rules.getSnapshot());
       this.onIncomingShot?.(aimVec);
       this.onPlayHit(this.opponentTargetShot, solved.speedKmh, oppContact.zone);

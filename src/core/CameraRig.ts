@@ -35,6 +35,11 @@ export class CameraRig {
   private kickStyle: 'punch' | 'jar' = 'punch';
   private fovPunch = 0;
 
+  // Broadcast arc pan triggered on official BWF side-switch (new game / deciding 11pt interval)
+  private sideSwitchSweepElapsed = 99;
+  private readonly sideSwitchSweepDuration = 1.25;
+  private sideSwitchSweepDir = 1;
+
   constructor(aspect: number, domElement: HTMLElement) {
     this.camera = new PerspectiveCamera(52, aspect, 0.08, 120);
     this.camera.position.copy(this.currentPos);
@@ -145,6 +150,11 @@ export class CameraRig {
     }
   }
 
+  public triggerSideSwitchSweep(endsSwapped: boolean): void {
+    this.sideSwitchSweepElapsed = 0;
+    this.sideSwitchSweepDir = endsSwapped ? 1 : -1;
+  }
+
   public getKickDebugState() {
     return {
       kickStrength: this.kickStrength,
@@ -228,6 +238,21 @@ export class CameraRig {
         Math.max(0.35, focusY + Math.sin(this.orbitPitch) * dist + (isHandCloseUp ? 0.04 : 0.08)),
         focusZ + Math.cos(this.orbitYaw) * Math.cos(this.orbitPitch) * dist
       );
+    }
+
+    // Broadcast horizontal arc sweep during BWF side-switch transitions
+    if (!isPaused && this.sideSwitchSweepElapsed < this.sideSwitchSweepDuration) {
+      this.sideSwitchSweepElapsed = Math.min(
+        this.sideSwitchSweepDuration,
+        this.sideSwitchSweepElapsed + realDt
+      );
+      if (this.mode === 'bwf' || this.mode === 'immersive') {
+        const arc = Math.sin(
+          Math.min(1, this.sideSwitchSweepElapsed / this.sideSwitchSweepDuration) * Math.PI
+        );
+        this.desiredPos.x += arc * this.sideSwitchSweepDir * 2.15;
+        this.desiredPos.y += arc * 0.55;
+      }
     }
 
     const alpha =
