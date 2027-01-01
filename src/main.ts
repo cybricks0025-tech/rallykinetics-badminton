@@ -24,7 +24,7 @@ import {
   type PlayerArchetypeId,
   isValidPlayerArchetype,
 } from './game/PlayerArchetypes.ts';
-import { ReplaySystem } from './game/ReplaySystem.ts';
+import { type ReplayFocus, ReplaySystem } from './game/ReplaySystem.ts';
 
 const getViewportSize = () => {
   const vv = window.visualViewport;
@@ -83,6 +83,13 @@ let poseLabPlaying = false;
 let mocapPanelOpen = false;
 let poseLabStroke: PoseLabSelection = 'ready';
 let poseLabU = 0.56;
+let autoHighlightEnabled = true;
+let pendingHighlight: {
+  delaySec: number;
+  focus: ReplayFocus;
+  subtitle: string;
+  durationSec: number;
+} | null = null;
 
 // Forward declare match & hud so event callbacks stay strongly typed
 let hud: HudController;
@@ -171,6 +178,10 @@ const player = new PlayerController(
     }
     // Only advance rally shot counter for return strokes (serves manage rallyCount in handlePlayerServe)
     if (!result.qualityLabel.startsWith('發球')) {
+      replay.markClimax(
+        'player',
+        result.isSuperSmash ? 3 : result.isJump || result.shotType === 'smash' ? 2 : 1
+      );
       match.notifyPlayerShot(
         result.speedKmh,
         result.shotType,
@@ -204,6 +215,8 @@ const player = new PlayerController(
 );
 
 const applyMode = (mode: DrillMode) => {
+  pendingHighlight = null;
+  replay.resetRallyMarkers();
   player.resetHome();
   match.setMode(mode, shuttle);
   hud.setActiveMode(mode);
@@ -329,6 +342,30 @@ const toggleSmartAssist = () => {
   );
 };
 
+const AUTO_HIGHLIGHT_PREF_KEY = 'rallykinetics.autoHighlight';
+const setAutoHighlight = (enabled: boolean, persist = true) => {
+  autoHighlightEnabled = enabled;
+  if (!enabled) pendingHighlight = null;
+  hud.setAutoHighlightEnabled(enabled);
+  if (persist) {
+    try {
+      localStorage.setItem(AUTO_HIGHLIGHT_PREF_KEY, enabled ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }
+};
+
+const toggleAutoHighlight = () => {
+  const next = !autoHighlightEnabled;
+  setAutoHighlight(next, true);
+  hud.showToast(
+    next ? '精彩回放：開啟' : '精彩回放：關閉',
+    next ? '6 拍以上多拍或超級殺球後自動播放 2.2 秒近景回放' : '已關閉得分後自動近景回放',
+    'info'
+  );
+};
+
 const toggleHelpers = () => {
   helpersEnabled = !helpersEnabled;
   courtRefs.setHelpersVisible(helpersEnabled);
@@ -336,7 +373,10 @@ const toggleHelpers = () => {
 };
 
 const resetFeed = () => {
+  pendingHighlight = null;
+  replay.resetRallyMarkers();
   replay.stop();
+  cameraRig.setReplayOrbitActive(false);
   hud.setReplayActive(false);
   if (match.mode === 'ai') {
     match.reServeCurrentPoint(shuttle);
@@ -379,16 +419,40 @@ const exitReplay = () => {
   syncTouchSuppression();
 };
 
+const startHighlightReplay = (
+  focus: ReplayFocus,
+  subtitle: string,
+  durationSec = 2.2
+): boolean => {
+  if (!replay.startHighlight({ durationSec, focus, speed: 0.25 })) return false;
+  cameraRig.setReplayOrbitActive(true, true, focus);
+  player.rig.resetLocomotionBlend?.();
+  match.resetOpponentLocomotionBlend();
+  hud.setReplayActive(true, 'highlight', subtitle);
+  syncTouchSuppression();
+  return true;
+};
+
+const promoteHighlightToManual = () => {
+  if (!replay.isActive()) return;
+  replay.promoteToManual();
+  cameraRig.setReplayOrbitActive(true, false);
+  hud.setReplayActive(true, 'manual');
+  hud.updateReplayDeck(replay.getState());
+  syncTouchSuppression();
+};
+
 const toggleReplay = () => {
+  pendingHighlight = null;
   if (replay.isActive()) {
     exitReplay();
     return;
   }
   if (replay.start()) {
-    cameraRig.setReplayOrbitActive(true);
+    cameraRig.setReplayOrbitActive(true, false);
     player.rig.resetLocomotionBlend?.();
     match.resetOpponentLocomotionBlend();
-    hud.setReplayActive(true);
+    hud.setReplayActive(true, 'manual');
     hud.updateReplayDeck(replay.getState());
     syncTouchSuppression();
     hud.showToast('360° 慢動作回放', '拖曳旋轉 / 滾輪縮放 · ←/→ 逐格 · C 返回', 'info');
@@ -398,6 +462,7 @@ const toggleReplay = () => {
 };
 
 const toggleAutoDemo = () => {
+  pendingHighlight = null;
   const next = !autoDemo.enabled;
   autoDemo.setEnabled(next);
   hud.setAutoDemoState(next);
@@ -746,6 +811,9 @@ hud = new HudController({
   onToggleHelpers: toggleHelpers,
   onToggleSweetSpot: toggleSweetSpot,
   onToggleSmartAssist: toggleSmartAssist,
+  onToggleAutoHighlight: toggleAutoHighlight,
+  onHighlightSkip: exitReplay,
+  onHighlightInspect: promoteHighlightToManual,
   onResetFeed: resetFeed,
   onToggleReplay: toggleReplay,
   onToggleAudio: toggleAudio,
@@ -845,6 +913,8 @@ hud = new HudController({
   onExportVideoJson: handleExportVideoJson,
   onImportVideoJson: (file) => void handleImportVideoJson(file),
   onRematch: () => {
+    pendingHighlight = null;
+    replay.resetRallyMarkers();
     exitReplay();
     match.resetMatch(shuttle);
   },
@@ -905,8 +975,10 @@ hud = new HudController({
 match = new MatchController(
   scene,
   (title, sub, kind) => hud.showToast(title, sub, kind),
-  (shotType, speedKmh, contactZone) =>
-    audio.playHit(shotType, 'perfect', 0.72, speedKmh, false, contactZone),
+  (shotType, speedKmh, contactZone) => {
+    replay.markClimax('opponent', shotType === 'smash' ? 2 : 1);
+    audio.playHit(shotType, 'perfect', 0.72, speedKmh, false, contactZone);
+  },
   (targetPos) => player.triggerAutoSplitStep(targetPos.x),
   (snapshot) => {
     hud.updateScoreboard(snapshot, match.mode === 'ai');
@@ -948,6 +1020,36 @@ match = new MatchController(
   }
 );
 
+match.setRallyHighlightCallback((info) => {
+  if (
+    !autoHighlightEnabled ||
+    autoDemo.enabled ||
+    match.mode !== 'ai' ||
+    info.matchEnded ||
+    info.sideSwitched ||
+    replay.isActive() ||
+    !replay.canReplay()
+  ) {
+    return;
+  }
+  if (info.rallyShots < 6 && !info.hadSuperSmash) return;
+  const peak = Math.round(info.peakKmh);
+  const subtitle = info.hadSuperSmash
+    ? `⚡ 超級殺球焦點 · ${peak} km/h${info.rallyShots >= 6 ? ` · ${info.rallyShots} 拍多拍` : ''}`
+    : `🔥 ${info.rallyShots} 拍精彩多拍 · 最高 ${peak} km/h`;
+  const focus: ReplayFocus = info.hadSuperSmash
+    ? 'player'
+    : info.winner === 'player'
+      ? 'player'
+      : 'opponent';
+  pendingHighlight = {
+    delaySec: 0.55,
+    focus,
+    subtitle,
+    durationSec: 2.2,
+  };
+});
+
 hud.setHelpersEnabled(helpersEnabled);
 // Launch directly into BWF 21-point singles match with broadcast TV camera!
 cameraRig.setMode('bwf');
@@ -986,6 +1088,16 @@ try {
   // Ignore storage errors
 }
 setSmartAssist(initialSmartAssist, false);
+
+// Initialize Auto Rally Highlight Replay preference (default ON)
+let initialAutoHighlight = true;
+try {
+  const savedAH = localStorage.getItem(AUTO_HIGHLIGHT_PREF_KEY);
+  if (savedAH === '0') initialAutoHighlight = false;
+} catch {
+  // Ignore storage errors
+}
+setAutoHighlight(initialAutoHighlight, false);
 
 // Initialize AI Opponent playstyle & difficulty preference
 let initialAiStyle: AiStyleId = 'aggressive';
@@ -1067,49 +1179,96 @@ function animate(now: number): void {
     }
   }
 
-  // Interactive 360° Free-Orbit Slow-Mo Frame-Stepping Replay Mode
+  // Interactive 360° Free-Orbit Slow-Mo Frame-Stepping & Auto 2.2s Highlight Replay Mode
   if (replay.isActive()) {
-    if (frame.lungeDashPressed) replay.togglePause();
-    if (frame.arrowLeftPressed) replay.stepFrame(-1);
-    if (frame.arrowRightPressed) replay.stepFrame(1);
+    const isHl = replay.isHighlightMode();
+    if (isHl) {
+      if (frame.lungeDashPressed) {
+        exitReplay();
+        renderer.render(scene, cameraRig.camera);
+        return;
+      }
+    } else {
+      if (frame.lungeDashPressed) replay.togglePause();
+      if (frame.arrowLeftPressed) replay.stepFrame(-1);
+      if (frame.arrowRightPressed) replay.stepFrame(1);
+    }
 
     const step = replay.step(realDt);
     if (step) {
-      const f = step.frame;
-      const rState = replay.getState();
-      const rDt = rState.paused ? 0 : realDt * rState.speed;
-      player.applyReplayFrame(
-        f.playerPos,
-        f.playerPose,
-        f.playerGrip,
-        f.playerPose.fingerSqueeze,
-        rDt,
-        f.playerMode,
-        f.playerVel,
-        f.playerStroking,
-        f.playerLegIK
-      );
-      match.applyOpponentReplayFrame(
-        f.opponentVisible,
-        f.opponentPos,
-        f.opponentPose,
-        f.opponentGrip,
-        f.opponentPose.fingerSqueeze,
-        rDt,
-        f.opponentMode,
-        f.opponentVel,
-        f.opponentStroking,
-        f.opponentLegIK
-      );
-      shuttleVisual.updateEffects(realDt);
-      shuttleVisual.sync(f.shuttlePos, f.shuttleQuat, [], f.shuttleSpeedKmh, f.shuttleActive);
-      courtRefs.updateArena(realDt);
-      courtRefs.updateLandingMarker(null, 0, true);
-      courtRefs.updateAimReticle(null, false);
-      cameraRig.updateReplay(realDt, f.shuttlePos, f.playerPos, step.progress01, f.opponentPos, rState.focus);
-      hud.updateReplayDeck(rState);
-      renderer.render(scene, cameraRig.camera);
-      return;
+      if (isHl && step.done) {
+        exitReplay();
+      } else {
+        const f = step.frame;
+        const rState = replay.getState();
+        const rDt = rState.paused ? 0 : realDt * rState.speed;
+        player.applyReplayFrame(
+          f.playerPos,
+          f.playerPose,
+          f.playerGrip,
+          f.playerPose.fingerSqueeze,
+          rDt,
+          f.playerMode,
+          f.playerVel,
+          f.playerStroking,
+          f.playerLegIK
+        );
+        match.applyOpponentReplayFrame(
+          f.opponentVisible,
+          f.opponentPos,
+          f.opponentPose,
+          f.opponentGrip,
+          f.opponentPose.fingerSqueeze,
+          rDt,
+          f.opponentMode,
+          f.opponentVel,
+          f.opponentStroking,
+          f.opponentLegIK
+        );
+        shuttleVisual.updateEffects(realDt);
+        shuttleVisual.sync(f.shuttlePos, f.shuttleQuat, [], f.shuttleSpeedKmh, f.shuttleActive);
+        courtRefs.updateArena(realDt);
+        courtRefs.updateLandingMarker(null, 0, true);
+        courtRefs.updateAimReticle(null, false);
+        const focusHipY =
+          rState.focus === 'opponent'
+            ? f.opponentPose.hipOffsetY
+            : f.playerPose.hipOffsetY;
+        cameraRig.updateReplay(
+          realDt,
+          f.shuttlePos,
+          f.playerPos,
+          step.progress01,
+          f.opponentPos,
+          rState.focus,
+          isHl,
+          focusHipY
+        );
+        if (isHl) {
+          hud.updateHighlightProgress(step.progress01);
+        } else {
+          hud.updateReplayDeck(rState);
+        }
+        renderer.render(scene, cameraRig.camera);
+        return;
+      }
+    }
+  }
+
+  // Trigger armed auto-highlight replay shortly after point lands
+  if (
+    !replay.isActive() &&
+    pendingHighlight &&
+    !isPaused &&
+    !poseLabOpen &&
+    !mocapPanelOpen &&
+    !hud.isMatchStatsOpen()
+  ) {
+    pendingHighlight.delaySec -= realDt;
+    if (pendingHighlight.delaySec <= 0) {
+      const hl = pendingHighlight;
+      pendingHighlight = null;
+      startHighlightReplay(hl.focus, hl.subtitle, hl.durationSec);
     }
   }
 
@@ -1161,6 +1320,7 @@ function animate(now: number): void {
       if (match.isWaitingForPlayerServe()) {
         if (frame.shotAction) {
           if (match.handlePlayerServe(frame.shotAction, frame.aimTarget, player, shuttle)) {
+            replay.resetRallyMarkers();
             input.consumeShotBuffer();
             input.cancelHeldShot();
           }
@@ -1359,6 +1519,23 @@ requestAnimationFrame(animate);
   },
   toggleReplay() {
     toggleReplay();
+  },
+  triggerHighlightReplay(
+    subtitle = '⚡ 超級跳殺 · 368 km/h',
+    focus: ReplayFocus = 'player',
+    durationSec = 2.2
+  ) {
+    return startHighlightReplay(focus, subtitle, durationSec);
+  },
+  setAutoHighlightEnabled(enabled: boolean) {
+    setAutoHighlight(Boolean(enabled), false);
+  },
+  getHighlightState() {
+    return {
+      autoHighlightEnabled,
+      pendingHighlight,
+      replay: replay.getState(),
+    };
   },
   toggleAutoDemo() {
     toggleAutoDemo();

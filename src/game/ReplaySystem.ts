@@ -5,6 +5,7 @@ import type { LegIKFrame } from '../character/RigAdapter.ts';
 
 export type ReplaySpeed = 0.1 | 0.25 | 0.5;
 export type ReplayFocus = 'player' | 'opponent' | 'court';
+export type ReplayMode = 'manual' | 'highlight';
 
 export interface ReplaySnapshot {
   shuttlePos: Vector3;
@@ -30,6 +31,7 @@ export interface ReplaySnapshot {
 
 export interface ReplayStateInfo {
   active: boolean;
+  mode: ReplayMode;
   paused: boolean;
   index: number;
   total: number;
@@ -37,6 +39,8 @@ export interface ReplayStateInfo {
   totalSec: number;
   speed: ReplaySpeed;
   focus: ReplayFocus;
+  highlightProgress01: number;
+  highlightRemainingSec: number;
 }
 
 const MAX_FRAMES = 600; // 10.0s @ 60fps
@@ -80,13 +84,21 @@ function cloneLegIK(ik?: LegIKFrame): LegIKFrame | undefined {
 /** Ring-buffer 360° slow-mo & frame-stepping highlight replay recorder (10s @ 60fps). */
 export class ReplaySystem {
   private readonly buffer: ReplaySnapshot[] = [];
+  private readonly seqs: number[] = [];
+  private frameSeq = 0;
   private active = false;
+  private mode: ReplayMode = 'manual';
   private recordAccum = 0;
   private playbackCursor = 0;
   private ordered: ReplaySnapshot[] = [];
   private speed: ReplaySpeed = 0.25;
   private paused = false;
   private focus: ReplayFocus = 'player';
+  private highlightDurationSec = 2.2;
+  private highlightElapsedSec = 0;
+  private rallyClimaxSeq: number | null = null;
+  private rallyClimaxFocus: ReplayFocus = 'player';
+  private rallyClimaxPriority = 0;
 
   public record(dt: number, snapshot: ReplaySnapshot): void {
     if (this.active) return;
@@ -118,8 +130,25 @@ export class ReplaySystem {
 
     if (this.buffer.length >= MAX_FRAMES) {
       this.buffer.shift();
+      this.seqs.shift();
     }
     this.buffer.push(copy);
+    this.seqs.push(++this.frameSeq);
+  }
+
+  public resetRallyMarkers(): void {
+    this.rallyClimaxSeq = null;
+    this.rallyClimaxPriority = 0;
+    this.rallyClimaxFocus = 'player';
+  }
+
+  public markClimax(focus: ReplayFocus, priority = 1): void {
+    if (this.active || this.seqs.length === 0) return;
+    if (priority >= this.rallyClimaxPriority) {
+      this.rallyClimaxSeq = this.seqs[this.seqs.length - 1];
+      this.rallyClimaxFocus = focus;
+      this.rallyClimaxPriority = priority;
+    }
   }
 
   public canReplay(): boolean {
@@ -130,6 +159,10 @@ export class ReplaySystem {
     return this.active;
   }
 
+  public isHighlightMode(): boolean {
+    return this.active && this.mode === 'highlight';
+  }
+
   public start(): boolean {
     if (!this.canReplay()) return false;
     this.ordered = this.buffer.slice();
@@ -137,12 +170,51 @@ export class ReplaySystem {
     this.speed = 0.25;
     this.paused = false;
     this.focus = 'player';
+    this.mode = 'manual';
+    this.highlightElapsedSec = 0;
     this.active = true;
     return true;
   }
 
+  public startHighlight(opts?: {
+    durationSec?: number;
+    focus?: ReplayFocus;
+    speed?: ReplaySpeed;
+  }): boolean {
+    if (!this.canReplay()) return false;
+    this.ordered = this.buffer.slice();
+    const orderedSeqs = this.seqs.slice();
+    this.mode = 'highlight';
+    this.highlightDurationSec = Math.max(0.4, opts?.durationSec ?? 2.2);
+    this.highlightElapsedSec = 0;
+    this.speed = opts?.speed ?? 0.25;
+    this.paused = false;
+    this.focus = opts?.focus ?? this.rallyClimaxFocus ?? 'player';
+
+    let climaxIdx = -1;
+    if (this.rallyClimaxSeq !== null) {
+      climaxIdx = orderedSeqs.indexOf(this.rallyClimaxSeq);
+    }
+    if (climaxIdx >= 0) {
+      this.playbackCursor = Math.max(0, Math.min(this.ordered.length - 14, climaxIdx - 24));
+    } else {
+      this.playbackCursor = Math.max(0, this.ordered.length - 76);
+    }
+    this.active = true;
+    return true;
+  }
+
+  public promoteToManual(): void {
+    if (!this.active) return;
+    this.mode = 'manual';
+    this.highlightElapsedSec = 0;
+    this.paused = false;
+  }
+
   public stop(): void {
     this.active = false;
+    this.mode = 'manual';
+    this.highlightElapsedSec = 0;
     this.ordered = [];
     this.playbackCursor = 0;
     this.paused = false;
@@ -199,8 +271,15 @@ export class ReplaySystem {
     const total = this.ordered.length;
     const maxIdx = Math.max(0, total - 1);
     const index = total > 0 ? Math.min(maxIdx, Math.max(0, Math.floor(this.playbackCursor))) : 0;
+    const highlightProgress01 =
+      this.mode === 'highlight'
+        ? Math.min(1, this.highlightElapsedSec / Math.max(0.1, this.highlightDurationSec))
+        : 0;
+    const highlightRemainingSec =
+      this.mode === 'highlight' ? Math.max(0, this.highlightDurationSec - this.highlightElapsedSec) : 0;
     return {
       active: this.active,
+      mode: this.mode,
       paused: this.paused,
       index,
       total,
@@ -208,12 +287,22 @@ export class ReplaySystem {
       totalSec: maxIdx / 60,
       speed: this.speed,
       focus: this.focus,
+      highlightProgress01,
+      highlightRemainingSec,
     };
   }
 
   public step(realDt: number): { frame: ReplaySnapshot; progress01: number; done: boolean } | null {
     if (!this.active || this.ordered.length === 0) return null;
     const maxIdx = this.ordered.length - 1;
+    if (this.mode === 'highlight') {
+      this.highlightElapsedSec += realDt;
+      this.playbackCursor = Math.min(maxIdx, this.playbackCursor + realDt * 60 * this.speed);
+      const idx = Math.min(maxIdx, Math.max(0, Math.floor(this.playbackCursor)));
+      const progress01 = Math.min(1, this.highlightElapsedSec / Math.max(0.1, this.highlightDurationSec));
+      const done = this.highlightElapsedSec >= this.highlightDurationSec;
+      return { frame: this.ordered[idx], progress01, done };
+    }
     if (!this.paused) {
       this.playbackCursor += realDt * 60 * this.speed;
       if (this.playbackCursor >= maxIdx) {

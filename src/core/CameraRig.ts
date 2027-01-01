@@ -111,13 +111,24 @@ export class CameraRig {
     return this.dynamicBwfFollow;
   }
 
-  public setReplayOrbitActive(active: boolean): void {
+  public setReplayOrbitActive(
+    active: boolean,
+    isHighlight = false,
+    focus: ReplayFocus = 'player'
+  ): void {
     this.replayActive = active;
     this.isDragging = false;
     if (active) {
-      this.replayAz = 0.72;
-      this.replayEl = 0.22;
-      this.replayDist = 4.65;
+      if (isHighlight) {
+        // Heroic close-up low-angle 3/4 broadcast framing
+        this.replayAz = focus === 'opponent' ? -2.42 : 0.60;
+        this.replayEl = 0.15;
+        this.replayDist = 3.05;
+      } else {
+        this.replayAz = 0.72;
+        this.replayEl = 0.22;
+        this.replayDist = 4.65;
+      }
     }
   }
 
@@ -303,25 +314,31 @@ export class CameraRig {
     this.camera.lookAt(this.currentLook);
   }
 
-  /** Interactive 360° free-orbit slow-mo replay camera with focus switching (player / opponent / court). */
+  /** Interactive 360° free-orbit slow-mo replay camera with focus switching (player / opponent / court) & close-up highlight pan. */
   public updateReplay(
     realDt: number,
     shuttlePos: Vector3,
     playerPos: Vector3,
     _progress01: number,
     opponentPos?: Vector3,
-    focus: ReplayFocus = 'player'
+    focus: ReplayFocus = 'player',
+    isHighlight = false,
+    focusHipOffsetY = 0
   ): void {
+    if (isHighlight && !this.isDragging) {
+      this.replayAz += realDt * 0.24;
+    }
+    const liftY = isHighlight ? 1.18 + Math.max(0, focusHipOffsetY) * 0.65 : 1.12;
     if (focus === 'court') {
       this.desiredLook.set(0, 1.05, 0);
     } else if (focus === 'opponent') {
       if (opponentPos) {
-        this.desiredLook.set(opponentPos.x, 1.12, opponentPos.z);
+        this.desiredLook.set(opponentPos.x, liftY, opponentPos.z);
       } else {
         this.desiredLook.set(shuttlePos.x, Math.max(0.8, shuttlePos.y), shuttlePos.z);
       }
     } else {
-      this.desiredLook.set(playerPos.x, 1.12, playerPos.z);
+      this.desiredLook.set(playerPos.x, liftY, playerPos.z);
     }
 
     const effDist = focus === 'court' ? Math.min(11.5, this.replayDist * 1.95) : this.replayDist;
@@ -335,7 +352,7 @@ export class CameraRig {
     const aspect = this.camera.aspect;
     const wideComp = aspect > 1.85 ? MathUtils.clamp((aspect - 1.85) * 8, 0, 5) : 0;
     const narrowComp = aspect < 1.35 ? MathUtils.clamp((1.35 - aspect) * 24, 0, 16) : 0;
-    const targetFov = 44 + wideComp + narrowComp;
+    const targetFov = (isHighlight ? 38 : 44) + wideComp + narrowComp;
 
     const alpha = 1 - Math.exp(-realDt * 12);
     this.currentPos.lerp(this.desiredPos, alpha);

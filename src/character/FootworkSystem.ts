@@ -53,6 +53,10 @@ const SPLIT_BOOST_WINDOW = 0.48;
 const LUNGE_DURATION = 0.36;
 const BRAKE_DURATION = 0.20;
 const NATURAL_KNEE_OUT_BIAS = 0.02; // Knees track cleanly over 2nd toe — zero frog bow-legs!
+const READY_HALF_STANCE = 0.26; // 52cm total athletic wide-squat ready stance
+const READY_STAGGER_Z = 0.035; // Subtle pro racket-foot lead
+const READY_TOE_OUT = 0.16; // ~9.2° toe-out, well inside ankle twist limits
+const READY_KNEE_OUT_BIAS = 0.05; // Keeps knees tracking cleanly over 2nd toe in wide squat
 
 interface FootState {
   plantedPos: Vector3;
@@ -114,7 +118,7 @@ export class FootworkController {
   private lungeDirX = 0;
   private brakeTimer = 0;
   private currentHipYaw = -0.06;
-  private currentHipLeanX = -0.20;
+  private currentHipLeanX = -0.24;
   private currentHipRollZ = 0;
   private lastSpeed = 0;
   private initialized = false;
@@ -123,8 +127,8 @@ export class FootworkController {
   private gaitPhase = 0;
   private lastLocomotionGroup: 'idle' | 'run' | 'chasse' | 'rear' = 'idle';
 
-  private readonly leftFoot = createFootState(-0.165, 0, 0.11);
-  private readonly rightFoot = createFootState(0.165, 0, -0.11);
+  private readonly leftFoot = createFootState(-READY_HALF_STANCE, READY_STAGGER_Z, READY_TOE_OUT);
+  private readonly rightFoot = createFootState(READY_HALF_STANCE, -READY_STAGGER_Z, -READY_TOE_OUT);
   private readonly _outL = new Vector3();
   private readonly _outR = new Vector3();
   private readonly lungeStartL = new Vector3();
@@ -159,17 +163,17 @@ export class FootworkController {
   public syncFeetNear(worldPos: Vector3, facingSign: 1 | -1, dt: number): void {
     const t = Math.min(1, dt * 8);
     const baseYaw = facingSign > 0 ? 0 : Math.PI;
-    const restLX = worldPos.x - 0.165 * facingSign;
-    const restLZ = worldPos.z + 0.015 * facingSign;
-    const restRX = worldPos.x + 0.165 * facingSign;
-    const restRZ = worldPos.z - 0.015 * facingSign;
+    const restLX = worldPos.x - READY_HALF_STANCE * facingSign;
+    const restLZ = worldPos.z + READY_STAGGER_Z * facingSign;
+    const restRX = worldPos.x + READY_HALF_STANCE * facingSign;
+    const restRZ = worldPos.z - READY_STAGGER_Z * facingSign;
 
     this.leftFoot.plantedPos.x = MathUtils.lerp(this.leftFoot.plantedPos.x, restLX, t);
     this.leftFoot.plantedPos.y = 0;
     this.leftFoot.plantedPos.z = MathUtils.lerp(this.leftFoot.plantedPos.z, restLZ, t);
     this.leftFoot.startPos.copy(this.leftFoot.plantedPos);
     this.leftFoot.targetPos.copy(this.leftFoot.plantedPos);
-    this.leftFoot.yaw += shortestAngleDiff(this.leftFoot.yaw, baseYaw + 0.11) * t;
+    this.leftFoot.yaw += shortestAngleDiff(this.leftFoot.yaw, baseYaw + READY_TOE_OUT) * t;
     this.leftFoot.startYaw = this.leftFoot.yaw;
     this.leftFoot.targetYaw = this.leftFoot.yaw;
     this.leftFoot.stepU = 1;
@@ -181,7 +185,7 @@ export class FootworkController {
     this.rightFoot.plantedPos.z = MathUtils.lerp(this.rightFoot.plantedPos.z, restRZ, t);
     this.rightFoot.startPos.copy(this.rightFoot.plantedPos);
     this.rightFoot.targetPos.copy(this.rightFoot.plantedPos);
-    this.rightFoot.yaw += shortestAngleDiff(this.rightFoot.yaw, baseYaw - 0.11) * t;
+    this.rightFoot.yaw += shortestAngleDiff(this.rightFoot.yaw, baseYaw - READY_TOE_OUT) * t;
     this.rightFoot.startYaw = this.rightFoot.yaw;
     this.rightFoot.targetYaw = this.rightFoot.yaw;
     this.rightFoot.stepU = 1;
@@ -248,7 +252,7 @@ export class FootworkController {
     this.lungeTimer = 0;
     this.brakeTimer = 0;
     this.currentHipYaw = -0.06;
-    this.currentHipLeanX = -0.20;
+    this.currentHipLeanX = -0.24;
     this.currentHipRollZ = 0;
     this.lastSpeed = 0;
     this.gaitPhase = 0;
@@ -267,22 +271,22 @@ export class FootworkController {
 
   public snapFeetAround(worldPos: Vector3, facingSign: 1 | -1 = 1): void {
     const yawBase = facingSign > 0 ? 0 : Math.PI;
-    // Natural shoulder-width 33cm athletic stance (±0.165m), gentle ±6.5° toe-out
-    this.leftFoot.plantedPos.set(worldPos.x - 0.165 * facingSign, 0, worldPos.z + 0.015 * facingSign);
+    // Wide 52cm athletic ready stance (±0.26m) with subtle racket-foot stagger & ~9.2° toe-out
+    this.leftFoot.plantedPos.set(worldPos.x - READY_HALF_STANCE * facingSign, 0, worldPos.z + READY_STAGGER_Z * facingSign);
     this.leftFoot.startPos.copy(this.leftFoot.plantedPos);
     this.leftFoot.targetPos.copy(this.leftFoot.plantedPos);
     this.leftFoot.stepU = 1;
-    this.leftFoot.yaw = yawBase + 0.11;
+    this.leftFoot.yaw = yawBase + READY_TOE_OUT;
     this.leftFoot.targetYaw = this.leftFoot.yaw;
     this.leftFoot.pitch = 0;
     this.leftFoot.wasInStance = true;
     this._outL.copy(this.leftFoot.plantedPos);
 
-    this.rightFoot.plantedPos.set(worldPos.x + 0.165 * facingSign, 0, worldPos.z - 0.015 * facingSign);
+    this.rightFoot.plantedPos.set(worldPos.x + READY_HALF_STANCE * facingSign, 0, worldPos.z - READY_STAGGER_Z * facingSign);
     this.rightFoot.startPos.copy(this.rightFoot.plantedPos);
     this.rightFoot.targetPos.copy(this.rightFoot.plantedPos);
     this.rightFoot.stepU = 1;
-    this.rightFoot.yaw = yawBase - 0.11;
+    this.rightFoot.yaw = yawBase - READY_TOE_OUT;
     this.rightFoot.targetYaw = this.rightFoot.yaw;
     this.rightFoot.pitch = 0;
     this.rightFoot.wasInStance = true;
@@ -387,7 +391,7 @@ export class FootworkController {
 
     // Classify authentic badminton footwork mode
     let targetYaw = -0.06;
-    let targetLeanX = -0.20;
+    let targetLeanX = -0.24;
     let targetRollZ = 0;
 
     if (this.lungeTimer > 0) {
@@ -397,15 +401,15 @@ export class FootworkController {
     } else if (this.splitTimer > 0) {
       this.mode = 'split_step';
       targetYaw = -0.06 - this.splitBiasX * 0.10;
-      targetLeanX = -0.22;
+      targetLeanX = -0.24;
     } else if (this.brakeTimer > 0 && speed < 1.6) {
       this.mode = 'brake_stop';
       targetYaw = this.currentHipYaw;
-      targetLeanX = -0.24;
+      targetLeanX = -0.26;
     } else if (speed <= 0.25) {
       this.mode = 'idle';
       targetYaw = -0.06;
-      targetLeanX = -0.20;
+      targetLeanX = -0.24;
     } else if (localVz > 0.4 && Math.abs(localVz) >= Math.abs(localVx) * 0.45) {
       if (localVx >= -0.35) {
         this.mode = 'rear_fh';
@@ -448,7 +452,7 @@ export class FootworkController {
     // Special deterministic modes: Split-Step & Lunge
     if (this.mode === 'split_step') {
       const p = 1 - this.splitTimer / SPLIT_DURATION;
-      const spread = MathUtils.lerp(0.165, 0.245, MathUtils.smoothstep(p, 0.06, 0.48)); // smooth 49cm athletic split!
+      const spread = MathUtils.lerp(READY_HALF_STANCE, 0.33, MathUtils.smoothstep(p, 0.06, 0.48)); // explosive 52→66cm athletic split!
       const lift = p < 0.36 ? Math.sin((p / 0.36) * Math.PI) * 0.022 : 0;
       const stagger = this.splitBiasX * 0.095 * facingSign;
       const pitch = p < 0.36 ? -0.14 * Math.sin((p / 0.36) * Math.PI) : 0;
@@ -459,8 +463,8 @@ export class FootworkController {
       const rz = worldPos.z - stagger;
       this.leftFoot.plantedPos.set(lx, 0, lz);
       this.rightFoot.plantedPos.set(rx, 0, rz);
-      this.leftFoot.yaw = baseWorldYaw + 0.15;
-      this.rightFoot.yaw = baseWorldYaw - 0.15;
+      this.leftFoot.yaw = baseWorldYaw + 0.19;
+      this.rightFoot.yaw = baseWorldYaw - 0.19;
       this.leftFoot.stepU = 1;
       this.rightFoot.stepU = 1;
       this.leftFoot.wasInStance = true;
@@ -473,17 +477,17 @@ export class FootworkController {
       const absorb = p >= 0.36 ? Math.sin(((p - 0.36) / 0.64) * Math.PI) : 0;
       const pose: SkeletonPose = {
         ...READY_POSE,
-        hipOffsetY: -0.11 + lift - absorb * 0.06,
-        hipsRot: [-0.20 - absorb * 0.04, this.currentHipYaw, 0],
-        spineRot: [-0.16, 0, 0],
+        hipOffsetY: -0.17 + lift - absorb * 0.055,
+        hipsRot: [-0.24 - absorb * 0.04, this.currentHipYaw, 0],
+        spineRot: [-0.19, 0, 0],
       };
 
       return {
         pose,
         legIK: {
           weight: 1,
-          left: { worldPos: new Vector3(lx, lift, lz), footYaw: this.leftFoot.yaw, footPitch: pitch, kneeOutBias: NATURAL_KNEE_OUT_BIAS },
-          right: { worldPos: new Vector3(rx, lift, rz), footYaw: this.rightFoot.yaw, footPitch: pitch, kneeOutBias: NATURAL_KNEE_OUT_BIAS },
+          left: { worldPos: new Vector3(lx, lift, lz), footYaw: this.leftFoot.yaw, footPitch: pitch, kneeOutBias: READY_KNEE_OUT_BIAS },
+          right: { worldPos: new Vector3(rx, lift, rz), footYaw: this.rightFoot.yaw, footPitch: pitch, kneeOutBias: READY_KNEE_OUT_BIAS },
         },
       };
     }
@@ -572,25 +576,28 @@ export class FootworkController {
       const idleHeadingYaw = baseWorldYaw - 0.06 * 0.72;
       const cosI = Math.cos(idleHeadingYaw);
       const sinI = Math.sin(idleHeadingYaw);
-      const lateralStance = 0.165;
-      const restLX = worldPos.x - cosI * lateralStance;
-      const restLZ = worldPos.z + sinI * lateralStance;
-      const restRX = worldPos.x + cosI * lateralStance;
-      const restRZ = worldPos.z - sinI * lateralStance;
+      const rightI_X = cosI;
+      const rightI_Z = -sinI;
+      const backI_X = sinI;
+      const backI_Z = cosI;
+      const restLX = worldPos.x - rightI_X * READY_HALF_STANCE + backI_X * READY_STAGGER_Z;
+      const restLZ = worldPos.z - rightI_Z * READY_HALF_STANCE + backI_Z * READY_STAGGER_Z;
+      const restRX = worldPos.x + rightI_X * READY_HALF_STANCE - backI_X * READY_STAGGER_Z;
+      const restRZ = worldPos.z + rightI_Z * READY_HALF_STANCE - backI_Z * READY_STAGGER_Z;
 
-      // Clamp any stranded PLANTED foot horizontally within 0.36m of hips so stops after slides/dives never yank/twist a leg!
+      // Clamp any stranded PLANTED foot horizontally within 0.40m of hips so stops after slides/dives never yank/twist a leg!
       // NEVER touch foot.targetPos while mid-step (stepU < 1), otherwise it overwrites the homeward recovery target!
       const clampFootReach = (foot: FootState, side: 'left' | 'right', outPos: Vector3) => {
         if (foot.stepU < 1) return;
         const dx = foot.plantedPos.x - worldPos.x;
         const dz = foot.plantedPos.z - worldPos.z;
         const dist = Math.hypot(dx, dz);
-        if (dist > 0.36) {
-          const s = 0.36 / dist;
+        if (dist > 0.40) {
+          const s = 0.40 / dist;
           foot.plantedPos.set(worldPos.x + dx * s, 0, worldPos.z + dz * s);
           foot.startPos.copy(foot.plantedPos);
           foot.targetPos.copy(foot.plantedPos);
-          const restYaw = idleHeadingYaw + (side === 'left' ? 0.11 : -0.11);
+          const restYaw = idleHeadingYaw + (side === 'left' ? READY_TOE_OUT : -READY_TOE_OUT);
           foot.yaw += shortestAngleDiff(foot.yaw, restYaw) * 0.35;
           outPos.copy(foot.plantedPos);
         }
@@ -600,20 +607,20 @@ export class FootworkController {
 
       const lDist = Math.hypot(this.leftFoot.plantedPos.x - restLX, this.leftFoot.plantedPos.z - restLZ);
       const rDist = Math.hypot(this.rightFoot.plantedPos.x - restRX, this.rightFoot.plantedPos.z - restRZ);
-      const lYawErr = Math.abs(shortestAngleDiff(this.leftFoot.yaw, idleHeadingYaw + 0.11));
-      const rYawErr = Math.abs(shortestAngleDiff(this.rightFoot.yaw, idleHeadingYaw - 0.11));
+      const lYawErr = Math.abs(shortestAngleDiff(this.leftFoot.yaw, idleHeadingYaw + READY_TOE_OUT));
+      const rYawErr = Math.abs(shortestAngleDiff(this.rightFoot.yaw, idleHeadingYaw - READY_TOE_OUT));
 
       if (this.leftFoot.stepU >= 1 && this.rightFoot.stepU >= 1) {
         if (lDist > 0.28 && rDist > 0.28) {
           if (lDist >= rDist) {
-            this.startFootStep(this.leftFoot, 'left', restLX, restLZ, idleHeadingYaw + 0.11, 0.13, 0.045);
+            this.startFootStep(this.leftFoot, 'left', restLX, restLZ, idleHeadingYaw + READY_TOE_OUT, 0.12, 0.045);
           } else {
-            this.startFootStep(this.rightFoot, 'right', restRX, restRZ, idleHeadingYaw - 0.11, 0.13, 0.045);
+            this.startFootStep(this.rightFoot, 'right', restRX, restRZ, idleHeadingYaw - READY_TOE_OUT, 0.12, 0.045);
           }
         } else if (lDist > 0.12 || lYawErr > 0.24) {
-          this.startFootStep(this.leftFoot, 'left', restLX, restLZ, idleHeadingYaw + 0.11, 0.16, 0.04);
+          this.startFootStep(this.leftFoot, 'left', restLX, restLZ, idleHeadingYaw + READY_TOE_OUT, 0.14, 0.04);
         } else if (rDist > 0.12 || rYawErr > 0.24) {
-          this.startFootStep(this.rightFoot, 'right', restRX, restRZ, idleHeadingYaw - 0.11, 0.16, 0.04);
+          this.startFootStep(this.rightFoot, 'right', restRX, restRZ, idleHeadingYaw - READY_TOE_OUT, 0.14, 0.04);
         }
       }
 
@@ -624,7 +631,7 @@ export class FootworkController {
       this.lastLocomotionGroup = 'idle';
       this.gaitPhase = 0;
 
-      baseHipY = this.mode === 'brake_stop' ? -0.15 : -0.11 + breath * 0.006;
+      baseHipY = this.mode === 'brake_stop' ? -0.195 : -0.17 + breath * 0.007;
     } else {
       const locoGroup: 'run' | 'chasse' | 'rear' = isForwardRun ? 'run' : isChasse ? 'chasse' : 'rear';
       if (locoGroup !== this.lastLocomotionGroup) {
@@ -748,8 +755,8 @@ export class FootworkController {
           const dx = foot.plantedPos.x - worldPos.x;
           const dz = foot.plantedPos.z - worldPos.z;
           const dist = Math.hypot(dx, dz);
-          if (dist > 0.42) {
-            const s = 0.42 / dist;
+          if (dist > 0.45) {
+            const s = 0.45 / dist;
             foot.plantedPos.x = worldPos.x + dx * s;
             foot.plantedPos.z = worldPos.z + dz * s;
             foot.yaw += shortestAngleDiff(foot.yaw, targetYaw) * 0.30;
@@ -777,8 +784,8 @@ export class FootworkController {
           const sdx = sx - worldPos.x;
           const sdz = sz - worldPos.z;
           const sDist = Math.hypot(sdx, sdz);
-          if (sDist > 0.43) {
-            const s = 0.43 / sDist;
+          if (sDist > 0.46) {
+            const s = 0.46 / sDist;
             sx = worldPos.x + sdx * s;
             sz = worldPos.z + sdz * s;
           }
@@ -832,7 +839,7 @@ export class FootworkController {
       hipOffsetZ: isMoving ? 0 : READY_POSE.hipOffsetZ,
       hipsRot: [this.currentHipLeanX, this.currentHipYaw + hipYawOsc, this.currentHipRollZ + pelvicRoll],
       spineRot: [
-        isRear ? -0.08 : -0.15 + (this.mode === 'idle' ? breath * 0.012 : 0),
+        this.mode === 'idle' ? -0.19 + breath * 0.012 : isRear ? -0.08 : -0.16,
         isRear ? (this.mode === 'rear_fh' ? -0.16 : 0.20) : -hipYawOsc * 0.65,
         this.currentHipRollZ * 0.4,
       ],
@@ -859,19 +866,23 @@ export class FootworkController {
         : READY_POSE.rWristRot,
     };
 
+    const stanceKneeBias =
+      this.mode === 'idle' || this.mode === 'brake_stop'
+        ? READY_KNEE_OUT_BIAS
+        : NATURAL_KNEE_OUT_BIAS;
     const legIK: LegIKFrame = {
       weight: 1,
       left: {
         worldPos: this._outL.clone(),
         footYaw: this.leftFoot.yaw,
         footPitch: this.leftFoot.pitch,
-        kneeOutBias: NATURAL_KNEE_OUT_BIAS,
+        kneeOutBias: stanceKneeBias,
       },
       right: {
         worldPos: this._outR.clone(),
         footYaw: this.rightFoot.yaw,
         footPitch: this.rightFoot.pitch,
-        kneeOutBias: NATURAL_KNEE_OUT_BIAS,
+        kneeOutBias: stanceKneeBias,
       },
     };
 
@@ -922,14 +933,14 @@ export class FootworkController {
       const sideLX = worldPos.x - 0.16 * f;
       const sideLZ = worldPos.z - 0.20 * f;
       const sideRX = worldPos.x + 0.19 * f;
-      const sideRZ = worldPos.z + 0.26 * f;
+      const sideRZ = worldPos.z + 0.30 * f;
       const sideYawL = baseYaw - 0.62;
       const sideYawR = baseYaw - 1.05;
 
       const landLX = worldPos.x - 0.18 * f;
-      const landLZ = worldPos.z + 0.28 * f;
+      const landLZ = worldPos.z + 0.32 * f;
       const landRX = worldPos.x + 0.16 * f;
-      const landRZ = worldPos.z - 0.30 * f;
+      const landRZ = worldPos.z - 0.34 * f;
       const landYawL = baseYaw + 0.24;
       const landYawR = baseYaw - 0.18;
 
@@ -949,10 +960,10 @@ export class FootworkController {
         const arc = 4 * s * (1 - s);
         lx = MathUtils.lerp(sideLX, landLX, e);
         lz = MathUtils.lerp(sideLZ, landLZ, e);
-        ly = 0.095 * arc;
+        ly = 0.115 * arc;
         rx = MathUtils.lerp(sideRX, landRX, e);
         rz = MathUtils.lerp(sideRZ, landRZ, e);
-        ry = 0.135 * arc;
+        ry = 0.165 * arc;
         yawL = sideYawL + shortestAngleDiff(sideYawL, landYawL) * e;
         yawR = sideYawR + shortestAngleDiff(sideYawR, landYawR) * e;
         pitchL = -0.18 * Math.sin(Math.PI * s);
@@ -1153,20 +1164,20 @@ export class FootworkController {
 
     if (kind === 'split') {
       const lift = p < 0.36 ? Math.sin((p / 0.36) * Math.PI) * 0.022 : 0;
-      const spread = MathUtils.lerp(0.165, 0.245, MathUtils.smoothstep(p, 0.06, 0.48));
+      const spread = MathUtils.lerp(READY_HALF_STANCE, 0.33, MathUtils.smoothstep(p, 0.06, 0.48));
       const absorb = p >= 0.36 ? Math.sin(((p - 0.36) / 0.64) * Math.PI) : 0;
       const pitch = p < 0.36 ? -0.14 * Math.sin((p / 0.36) * Math.PI) : 0;
       return {
         pose: {
           ...READY_POSE,
-          hipOffsetY: -0.11 + lift - absorb * 0.06,
-          hipsRot: [-0.20 - absorb * 0.04, -0.06, 0],
-          spineRot: [-0.16, 0, 0],
+          hipOffsetY: -0.17 + lift - absorb * 0.055,
+          hipsRot: [-0.24 - absorb * 0.04, -0.06, 0],
+          spineRot: [-0.19, 0, 0],
         },
         legIK: {
           weight: 1,
-          left: { worldPos: new Vector3(rootPos.x - spread, lift, rootPos.z + 0.055), footYaw: 0.15, footPitch: pitch, kneeOutBias: NATURAL_KNEE_OUT_BIAS },
-          right: { worldPos: new Vector3(rootPos.x + spread, lift, rootPos.z - 0.055), footYaw: -0.15, footPitch: pitch, kneeOutBias: NATURAL_KNEE_OUT_BIAS },
+          left: { worldPos: new Vector3(rootPos.x - spread, lift, rootPos.z + 0.055), footYaw: 0.19, footPitch: pitch, kneeOutBias: READY_KNEE_OUT_BIAS },
+          right: { worldPos: new Vector3(rootPos.x + spread, lift, rootPos.z - 0.055), footYaw: -0.19, footPitch: pitch, kneeOutBias: READY_KNEE_OUT_BIAS },
         },
       };
     }

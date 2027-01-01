@@ -222,6 +222,7 @@
             <button id="btn-helpers" class="active" title="快捷鍵 H">落點輔助 (H)</button>
             <button id="btn-sweetspot" class="active" title="切換完美擊球甜蜜點系統與超級殺球 (快捷鍵 B)">甜蜜點：開 (B)</button>
             <button id="btn-smart-assist" class="active" title="開啟時按住蓄力可自動微步對準來球並支援 E 鍵智能擊球">流暢輔助：開</button>
+            <button id="btn-auto-highlight" class="active" title="6 拍以上多拍或超級殺球得分後自動播放 2.2 秒近景慢動作回放">精彩回放：開</button>
             <button id="btn-dynamic-cam" class="active" title="切換 BWF 轉播鏡頭動態跟隨">動態鏡頭：開</button>
             <button id="btn-poselab" title="打開動作檢視室">動作檢視</button>
             <button id="btn-mocap" title="匯入 3D 角色 (.glb) 與影片動捕動畫">模型 / 動捕</button>
@@ -489,6 +490,22 @@
         <span>AI 自動示範中 · 按 U 切換</span>
         <button id="btn-demo-takeover" type="button" class="demo-pill-btn">接手對打</button>
       </div>
+
+      <!-- Auto 2.2s Broadcast Rally Highlight Replay Banner -->
+      <section id="hud-highlight-banner" class="highlight-banner hidden" aria-live="polite" aria-label="精彩多拍近景回放">
+        <div class="hl-top">
+          <div class="hl-title-wrap">
+            <span class="replay-dot"></span>
+            <span class="hl-kicker">REPLAY · RALLY HIGHLIGHTS</span>
+          </div>
+          <div class="hl-actions">
+            <button id="btn-hl-inspect" type="button">360° 細看</button>
+            <button id="btn-hl-skip" type="button" class="highlight">跳過 (Space)</button>
+          </div>
+        </div>
+        <div id="hl-meta" class="hl-meta">⚡ 超級跳殺 · 368 km/h</div>
+        <div class="hl-progress-track"><div id="hl-progress-fill" class="hl-progress-fill" style="width:0%"></div></div>
+      </section>
 
       <!-- 360° Free-Orbit Slow-Mo Frame-Stepping Replay Deck -->
       <section id="replay-deck" class="replay-deck hidden" aria-label="360度慢動作回放控制列">

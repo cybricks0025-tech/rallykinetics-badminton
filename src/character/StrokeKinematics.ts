@@ -80,24 +80,24 @@ function makePose(overrides: Partial<SkeletonPose> = {}): SkeletonPose {
 }
 
 export const READY_POSE = makePose({
-  hipOffsetY: -0.11,
-  hipOffsetZ: 0.03,                 // hips sit slightly back over the heels to balance the hip hinge
-  hipsRot: [-0.20, -0.06, 0],       // real hip hinge
-  spineRot: [-0.16, 0, 0],
-  chestRot: [-0.06, 0, 0],          // total torso lean ≈ 0.42 rad ≈ 24°
-  headRot: [0.40, 0, 0],            // eyes level toward the net despite the lean
-  rShoulderRot: [0.50, -0.16, 0.20],
-  rElbowFlex: 1.30,
+  hipOffsetY: -0.17,
+  hipOffsetZ: 0.055,                // hips sit back over the heels to balance the deeper hip hinge
+  hipsRot: [-0.24, -0.06, 0],       // real athletic hip hinge
+  spineRot: [-0.19, 0, 0],
+  chestRot: [-0.07, 0, 0],          // total torso lean ≈ 0.50 rad ≈ 28.6°
+  headRot: [0.48, 0, 0],            // eyes level toward the net despite the deeper lean
+  rShoulderRot: [0.58, -0.18, 0.24],
+  rElbowFlex: 1.24,
   rForearmTwist: -0.08,
-  rWristRot: [0.40, 0, 0.08],       // wrist cocked → racket head UP in front of the chest
-  lShoulderRot: [0.70, 0.20, -0.32],
-  lElbowFlex: 1.40,                 // non-racket hand raised to chest height for balance
-  rHipRot: [0.75, -0.08, 0.10],
-  rKneeFlex: 1.10,                  // ~63° knee bend
-  rAnkleRot: 0.55,                  // hipsX + hipX − knee + ankle = −0.20 + 0.75 − 1.10 + 0.55 = 0 → foot flat
-  lHipRot: [0.75, 0.08, -0.10],
-  lKneeFlex: 1.10,
-  lAnkleRot: 0.55,
+  rWristRot: [0.44, 0, 0.08],       // wrist cocked → racket head UP in front of the chest
+  lShoulderRot: [0.78, 0.22, -0.38],
+  lElbowFlex: 1.32,                 // non-racket hand raised to chest height for balance
+  rHipRot: [0.90, -0.10, 0.18],
+  rKneeFlex: 1.30,                  // deep loaded athletic ready squat
+  rAnkleRot: 0.64,                  // hipsX + hipX − knee + ankle = −0.24 + 0.90 − 1.30 + 0.64 = 0 → foot flat
+  lHipRot: [0.90, 0.10, -0.18],
+  lKneeFlex: 1.30,
+  lAnkleRot: 0.64,
 });
 
 function lerpVec3(a: Vec3Tuple, b: Vec3Tuple, t: number): Vec3Tuple {
@@ -523,54 +523,103 @@ const fhJumpLaunch = makePose({
   rWristRot: [-0.36, 0, 0.12],
   lShoulderRot: [2.1, 0.12, -0.36],
   lElbowFlex: 0.26,
-  rHipRot: [0.58, -0.2, 0.24],
-  rKneeFlex: 1.02,
-  lHipRot: [0.62, 0.18, -0.24],
-  lKneeFlex: 1.02,
+  rHipRot: [0.64, -0.20, 0.24],
+  rKneeFlex: 1.08,
+  rAnkleRot: 0.60,
+  lHipRot: [0.66, 0.18, -0.24],
+  lKneeFlex: 1.08,
+  lAnkleRot: 0.60,
   fingerSqueeze: 0.0,
 });
 
-const fhJumpArch = makePose({
-  hipOffsetY: 0.44, // high airborne apex!
-  hipsRot: [0.12, -0.56, 0],
-  // Iconic BWF Jump Smash full back arch (反弓, positive X!)
-  spineRot: [0.28, -0.28, -0.08],
-  chestRot: [0.26, -0.22, -0.06],
+const fhJumpArchEntry = makePose({
+  hipOffsetY: 0.46,
+  hipsRot: [0.12, -0.60, -0.03],
+  spineRot: [0.28, -0.30, -0.08],
+  chestRot: [0.26, -0.24, -0.06],
   headRot: [0.22, 0.56, 0],
-  rShoulderRot: [2.42, -0.08, 0.48],
-  rElbowFlex: 2.08,
-  rForearmTwist: -0.88,
-  rWristRot: [-0.44, 0, 0.06],
-  lShoulderRot: [1.56, 0.2, -0.44],
-  lElbowFlex: 0.58,
+  rShoulderRot: [2.38, -0.10, 0.48],
+  rElbowFlex: 2.06,
+  rForearmTwist: -0.84,
+  rWristRot: [-0.42, 0, 0.06],
+  lShoulderRot: [1.62, 0.20, -0.44],
+  lElbowFlex: 0.54,
+  rHipRot: [-0.42, -0.10, 0.14],
+  rKneeFlex: 1.40,
+  rAnkleRot: -0.28,
+  lHipRot: [-0.48, 0.10, -0.14],
+  lKneeFlex: 1.34,
+  lAnkleRot: -0.28,
+  fingerSqueeze: 0.10,
+});
+
+const fhJumpArch = makePose({
+  hipOffsetY: 0.54, // peak apex C-arch hold!
+  hipsRot: [0.16, -0.64, -0.04],
+  // Iconic BWF Jump Smash full back arch (反弓, positive X!)
+  spineRot: [0.34, -0.32, -0.10],
+  chestRot: [0.32, -0.26, -0.08],
+  headRot: [0.20, 0.58, 0],
+  rShoulderRot: [2.44, -0.08, 0.46],
+  rElbowFlex: 2.12,
+  rForearmTwist: -0.90,
+  rWristRot: [-0.46, 0, 0.06],
+  lShoulderRot: [1.46, 0.22, -0.46],
+  lElbowFlex: 0.62,
   // Both legs tucked sharply backward in mid-air bow shape!
-  rHipRot: [-0.36, -0.1, 0.14],
-  rKneeFlex: 1.32,
-  lHipRot: [-0.42, 0.1, -0.14],
-  lKneeFlex: 1.24,
-  fingerSqueeze: 0.12,
+  rHipRot: [-0.50, -0.10, 0.14],
+  rKneeFlex: 1.52,
+  rAnkleRot: -0.36,
+  lHipRot: [-0.56, 0.10, -0.14],
+  lKneeFlex: 1.46,
+  lAnkleRot: -0.36,
+  fingerSqueeze: 0.14,
 });
 
 const fhJumpImpact = makePose({
-  hipOffsetY: 0.48,
+  hipOffsetY: 0.50,
   hipOffsetZ: -0.08,
   hipsRot: [-0.10, -0.10, 0],
   // Mid-air pike/crunch while striking cleanly on RIGHT-FRONT overhead side!
-  spineRot: [-0.18, 0.06, 0.02],
-  chestRot: [-0.14, 0.08, 0.02],
+  spineRot: [-0.20, 0.06, 0.02],
+  chestRot: [-0.15, 0.08, 0.02],
   headRot: [0.24, 0.04, 0],
   rShoulderRot: [2.56, -0.04, 0.78],
   rElbowFlex: 0.18,
   rForearmTwist: 1.00,
   rWristRot: [0.20, 0, -0.04],
-  lShoulderRot: [0.22, 0.08, -0.28],
-  lElbowFlex: 1.5,
+  lShoulderRot: [0.20, 0.08, -0.30],
+  lElbowFlex: 1.50,
   // Dramatic mid-air scissor-kick leg swap!
-  rHipRot: [0.64, -0.08, 0.10],
-  rKneeFlex: 0.48,
-  lHipRot: [-0.46, 0.08, -0.10],
-  lKneeFlex: 0.64,
+  rHipRot: [0.76, -0.08, 0.10],
+  rKneeFlex: 0.42,
+  rAnkleRot: -0.18,
+  lHipRot: [-0.58, 0.08, -0.10],
+  lKneeFlex: 0.68,
+  lAnkleRot: -0.30,
   fingerSqueeze: 1.0,
+});
+
+const fhJumpScissorFollow = makePose({
+  hipOffsetY: 0.22,
+  hipOffsetZ: -0.18,
+  hipsRot: [-0.15, 0.36, 0],
+  spineRot: [-0.26, 0.24, 0.07],
+  chestRot: [-0.20, 0.26, 0.07],
+  headRot: [0.30, -0.34, 0],
+  rShoulderRot: [0.76, 0.86, -0.36],
+  rElbowFlex: 0.66,
+  rForearmTwist: 1.24,
+  rWristRot: [0.28, 0, -0.12],
+  lShoulderRot: [-0.10, -0.24, -0.64],
+  lElbowFlex: 0.82,
+  rHipRot: [0.86, -0.08, 0.10],
+  rKneeFlex: 0.38,
+  rAnkleRot: -0.12,
+  lHipRot: [-0.66, 0.08, -0.10],
+  lKneeFlex: 0.74,
+  lAnkleRot: -0.34,
+  fingerSqueeze: 0.40,
 });
 
 // ============================================================================
@@ -1224,15 +1273,17 @@ export const STROKE_LIBRARY: Record<StrokeId, StrokeSpec> = {
     id: 'fh_jump_smash',
     label: '正手跳殺',
     grip: 'forehand_v',
-    duration: 0.76,
+    duration: 0.84,
     impactU: 0.56,
     prepU: 0.14,
     keyframes: [
       { u: 0.0, pose: READY_POSE },
       { u: 0.18, pose: fhJumpLaunch, ease: 'smooth' },
-      { u: 0.41, pose: fhJumpArch, ease: 'smooth' },
+      { u: 0.36, pose: fhJumpArchEntry, ease: 'smooth' },
+      { u: 0.44, pose: fhJumpArch, ease: 'smooth' },
       { u: 0.56, pose: fhJumpImpact, ease: 'whipIn' },
-      { u: 0.79, pose: fhSmashFollow, ease: 'smooth' },
+      { u: 0.68, pose: fhJumpScissorFollow, ease: 'smooth' },
+      { u: 0.83, pose: fhSmashFollow, ease: 'smooth' },
       { u: 1.0, pose: READY_POSE, ease: 'smooth' },
     ],
   },

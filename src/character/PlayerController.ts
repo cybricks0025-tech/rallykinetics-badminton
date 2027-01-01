@@ -1231,7 +1231,7 @@ export class PlayerController {
       isJump =
         this.stamina.getModifiers().canJumpSmash &&
         this.position.z < 6.15 &&
-        (ss?.optimalPoint.y ?? heightY) >= 2.45;
+        Math.max(ss?.optimalPoint.y ?? 0, heightY) >= 2.05;
       strokeId = isJump ? 'fh_jump_smash' : 'fh_smash';
     }
 
@@ -1592,7 +1592,11 @@ export class PlayerController {
       const spec = this.activeStroke;
       const clipDuration = this.activeMocapDuration ?? this.activeStrokeDuration;
       const impactTarget = this.activeMocapImpactU ?? spec.impactU;
-      this.strokeU += dt / Math.max(0.12, clipDuration);
+      const effectiveDur =
+        !this.activeMocapDuration && spec.id === 'fh_jump_smash' && this.strokeU > impactTarget
+          ? Math.max(clipDuration, spec.duration * 0.92)
+          : clipDuration;
+      this.strokeU += dt / Math.max(0.12, effectiveDur);
 
       const canWhoosh = this.impactPending || !this.hasPlannedImpact;
       if (this.whooshPending && canWhoosh && this.strokeU >= Math.max(0.18, impactTarget - 0.11)) {

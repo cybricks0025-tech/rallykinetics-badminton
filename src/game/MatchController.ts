@@ -53,6 +53,17 @@ import { StaminaController, type StaminaMetrics, type StaminaSnapshot } from './
 
 export type SideSwitchReason = 'new_match' | 'new_game' | 'deciding_interval';
 
+export interface RallyHighlightCandidate {
+  winner: Side;
+  rallyShots: number;
+  hadSuperSmash: boolean;
+  peakKmh: number;
+  reason: string;
+  gameEnded: boolean;
+  matchEnded: boolean;
+  sideSwitched: boolean;
+}
+
 export class MatchController {
   public mode: DrillMode = 'clear';
   public rallyCount = 0;
@@ -66,6 +77,9 @@ export class MatchController {
   private isServeShot = false;
   private phaseTimer = 0;
   private lastPlayerShotType: ShotType | null = null;
+  private rallyHadSuperSmash = false;
+  private rallyPeakKmh = 0;
+  private onRallyHighlightCandidate?: (info: RallyHighlightCandidate) => void;
 
   private opponentRig: ICharacterRig;
   private readonly builtInOpponentRig: HumanoidRig;
@@ -201,6 +215,12 @@ export class MatchController {
     this.setOpponentRig(this.builtInOpponentRig);
   }
 
+  public setRallyHighlightCallback(
+    cb: ((info: RallyHighlightCandidate) => void) | undefined
+  ): void {
+    this.onRallyHighlightCandidate = cb;
+  }
+
   public setAiStyle(style: AiStyleId): void {
     this.aiStyle = style;
     this.syncOpponentEnduranceScale();
@@ -306,6 +326,8 @@ export class MatchController {
     this.rallyPointResolved = false;
     this.isServeShot = false;
     this.lastPlayerShotType = null;
+    this.rallyHadSuperSmash = false;
+    this.rallyPeakKmh = 0;
     shuttle.stop();
 
     if (mode === 'ai') {
@@ -325,6 +347,8 @@ export class MatchController {
     this.rallyPointResolved = false;
     this.isServeShot = false;
     this.lastPlayerShotType = null;
+    this.rallyHadSuperSmash = false;
+    this.rallyPeakKmh = 0;
     this.onSideSwitch?.(false, 'new_match');
     this.prepareServePositions(shuttle);
   }
@@ -347,6 +371,8 @@ export class MatchController {
     this.rallyPointResolved = false;
     this.isServeShot = false;
     this.lastPlayerShotType = null;
+    this.rallyHadSuperSmash = false;
+    this.rallyPeakKmh = 0;
     this.prepareServePositions(shuttle);
   }
 
@@ -394,6 +420,8 @@ export class MatchController {
     this.rallyPointResolved = false;
     this.isServeShot = false;
     this.lastPlayerShotType = null;
+    this.rallyHadSuperSmash = false;
+    this.rallyPeakKmh = 0;
     this.phaseTimer = this.rules.phase === 'opponent_serve' ? 0.95 : 0;
 
     shuttle.stop();
@@ -427,6 +455,8 @@ export class MatchController {
     this.rallyCount = 1;
     this.rules.rallyCount = 1;
     this.lastPlayerShotType = result.shotType;
+    this.rallyHadSuperSmash = false;
+    this.rallyPeakKmh = result.speedKmh;
     this.rules.recordShot(result.speedKmh);
     if (result.contactInfo?.zone) {
       this.rules.recordContact('player', result.contactInfo.zone, false);
@@ -452,6 +482,8 @@ export class MatchController {
   ): void {
     this.isServeShot = false;
     if (shotType) this.lastPlayerShotType = shotType;
+    if (isSuperSmash) this.rallyHadSuperSmash = true;
+    if (speedKmh && speedKmh > this.rallyPeakKmh) this.rallyPeakKmh = speedKmh;
     this.rallyCount++;
     if (this.mode === 'ai') {
       this.rules.rallyCount = this.rallyCount;
@@ -555,14 +587,29 @@ export class MatchController {
       isOpponentError?: boolean;
     }
   ): void {
+    const preResetShots = this.rallyCount;
+    const preResetSuper = this.rallyHadSuperSmash;
+    const preResetPeak = this.rallyPeakKmh;
     const res = this.rules.awardPoint(winner, reason, {
       isAce: opts?.isAce,
       isServiceFault: opts?.isServiceFault,
-      rallyShots: this.rallyCount,
+      rallyShots: preResetShots,
       winningShotType: opts?.winningShotType,
       isOpponentError: opts?.isOpponentError,
     });
+    this.onRallyHighlightCandidate?.({
+      winner,
+      rallyShots: preResetShots,
+      hadSuperSmash: preResetSuper,
+      peakKmh: preResetPeak,
+      reason,
+      gameEnded: res.gameEnded,
+      matchEnded: res.matchEnded,
+      sideSwitched: res.sideSwitched,
+    });
     this.rallyCount = 0;
+    this.rallyHadSuperSmash = false;
+    this.rallyPeakKmh = 0;
     this.isServeShot = false;
     this.lastPlayerShotType = null;
     this.phaseTimer = res.matchEnded ? 0 : res.gameEnded ? 2.2 : res.sideSwitched ? 2.1 : 1.35;
@@ -667,6 +714,8 @@ export class MatchController {
     this.rallyPointResolved = false;
     this.rallyCount = 1;
     this.rules.rallyCount = 1;
+    this.rallyHadSuperSmash = false;
+    this.rallyPeakKmh = solved.speedKmh;
     this.onScoreUpdate?.(this.rules.getSnapshot());
     this.onIncomingShot?.(target);
     this.onPlayHit(shotType, solved.speedKmh);
@@ -1270,6 +1319,7 @@ export class MatchController {
       shuttle.launch(start, solved.velocity, 'opponent', this.opponentTargetShot);
       this.opponentRecoilVel = -MathUtils.clamp(solved.speedKmh / 160, 0.45, 2.2) * 3.8;
       this.isServeShot = false;
+      if (solved.speedKmh > this.rallyPeakKmh) this.rallyPeakKmh = solved.speedKmh;
       this.rallyCount++;
       this.rules.rallyCount = this.rallyCount;
       this.rules.recordShot(solved.speedKmh);

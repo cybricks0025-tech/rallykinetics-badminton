@@ -11,7 +11,7 @@ import type { RacketContactInfo } from '../physics/RacketContact.ts';
 import { AI_DIFFICULTIES, AI_STYLES, type AiDifficultyId, type AiStyleId } from './AiProfiles.ts';
 import type { BwfScoreSnapshot } from './BwfRules.ts';
 import { PLAYER_ARCHETYPES, type PlayerArchetypeId } from './PlayerArchetypes.ts';
-import type { ReplayFocus, ReplayStateInfo } from './ReplaySystem.ts';
+import type { ReplayFocus, ReplayMode, ReplayStateInfo } from './ReplaySystem.ts';
 import type { StaminaMetrics, StaminaSnapshot } from './StaminaSystem.ts';
 
 export type PoseLabCamPreset = 'side' | 'front' | 'grip';
@@ -26,6 +26,9 @@ export interface HudCallbacks {
   onToggleHelpers: () => void;
   onToggleSweetSpot?: () => void;
   onToggleSmartAssist?: () => void;
+  onToggleAutoHighlight?: () => void;
+  onHighlightSkip?: () => void;
+  onHighlightInspect?: () => void;
   onResetFeed: () => void;
   onToggleReplay: () => void;
   onToggleAudio: () => void;
@@ -98,6 +101,12 @@ export class HudController {
   private readonly btnHelpers = document.getElementById('btn-helpers')!;
   private readonly btnSweetSpot = document.getElementById('btn-sweetspot')!;
   private readonly btnSmartAssist = document.getElementById('btn-smart-assist')!;
+  private readonly btnAutoHighlight = document.getElementById('btn-auto-highlight')!;
+  private readonly highlightBannerEl = document.getElementById('hud-highlight-banner')!;
+  private readonly hlMetaEl = document.getElementById('hl-meta')!;
+  private readonly hlProgressFillEl = document.getElementById('hl-progress-fill')!;
+  private readonly btnHlInspect = document.getElementById('btn-hl-inspect')!;
+  private readonly btnHlSkip = document.getElementById('btn-hl-skip')!;
   private readonly chargeMeterEl = document.getElementById('hud-charge-meter')!;
   private readonly chargeLabelEl = document.getElementById('hud-charge-label')!;
   private readonly chargeTrackEl = document.getElementById('hud-charge-track')!;
@@ -310,6 +319,9 @@ export class HudController {
     this.btnHelpers.addEventListener('click', callbacks.onToggleHelpers);
     this.btnSweetSpot.addEventListener('click', () => callbacks.onToggleSweetSpot?.());
     this.btnSmartAssist.addEventListener('click', () => callbacks.onToggleSmartAssist?.());
+    this.btnAutoHighlight.addEventListener('click', () => callbacks.onToggleAutoHighlight?.());
+    this.btnHlSkip.addEventListener('click', () => callbacks.onHighlightSkip?.());
+    this.btnHlInspect.addEventListener('click', () => callbacks.onHighlightInspect?.());
     this.btnFeed.addEventListener('click', callbacks.onResetFeed);
     this.btnAutoDemo.addEventListener('click', () => callbacks.onToggleAutoDemo?.());
     this.btnDemoTakeover.addEventListener('click', () => callbacks.onToggleAutoDemo?.());
@@ -719,6 +731,16 @@ export class HudController {
     this.btnSmartAssist.textContent = enabled ? '流暢輔助：開' : '流暢輔助：關';
   }
 
+  public setAutoHighlightEnabled(enabled: boolean): void {
+    this.btnAutoHighlight.classList.toggle('active', enabled);
+    this.btnAutoHighlight.textContent = enabled ? '精彩回放：開' : '精彩回放：關';
+  }
+
+  public updateHighlightProgress(progress01: number): void {
+    const clamped = Math.max(0, Math.min(1, progress01));
+    this.hlProgressFillEl.style.width = `${(clamped * 100).toFixed(1)}%`;
+  }
+
   public updateChargeHud(
     ctx: ShotContextReadout,
     isTouchMode: boolean,
@@ -786,10 +808,25 @@ export class HudController {
     this.radarMetricsEl.textContent = `${contact.racketSpeedMs.toFixed(1)} m/s · ${sign}${Math.round(contact.faceAngleDeg)}°`;
   }
 
-  public setReplayActive(active: boolean): void {
+  public setReplayActive(
+    active: boolean,
+    mode: ReplayMode = 'manual',
+    subtitle?: string
+  ): void {
+    const isHighlight = active && mode === 'highlight';
     this.btnReplay.classList.toggle('highlight', active);
-    this.btnReplay.textContent = active ? '結束回放 (C)' : '回放 (C)';
-    this.replayDeckEl.classList.toggle('hidden', !active);
+    this.btnReplay.textContent = !active
+      ? '回放 (C)'
+      : isHighlight
+        ? '跳過回放 (C)'
+        : '結束回放 (C)';
+    this.replayDeckEl.classList.toggle('hidden', !active || isHighlight);
+    this.highlightBannerEl.classList.toggle('hidden', !isHighlight);
+    if (isHighlight) {
+      if (subtitle) this.hlMetaEl.textContent = subtitle;
+      this.hlProgressFillEl.style.width = '0%';
+      this.chargeMeterEl.className = 'charge-meter hidden';
+    }
     this.replayBadgeEl.classList.add('hidden');
     this.syncModalOverlayClass();
   }
