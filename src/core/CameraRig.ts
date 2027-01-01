@@ -1,5 +1,6 @@
 import { MathUtils, PerspectiveCamera, Vector3 } from 'three';
 import type { CameraMode } from '../config/constants.ts';
+import type { ReplayFocus } from '../game/ReplaySystem.ts';
 
 export class CameraRig {
   public mode: CameraMode = 'immersive';
@@ -18,6 +19,13 @@ export class CameraRig {
   private lastPointerX = 0;
   private lastPointerY = 0;
 
+  // Dynamic BWF follow toggle & 360° replay orbit controls
+  private dynamicBwfFollow = true;
+  private replayActive = false;
+  private replayAz = 0.72;
+  private replayEl = 0.22;
+  private replayDist = 4.65;
+
   // Impact micro-shake & FOV punch for tactile smash/drive feel
   private kickStrength = 0;
   private kickTimer = 0;
@@ -30,9 +38,9 @@ export class CameraRig {
 
     domElement.addEventListener('pointerdown', (e) => {
       if (
-        this.mode === 'biomechanics' &&
+        (this.mode === 'biomechanics' || this.replayActive) &&
         e.button === 0 &&
-        !(e.target as HTMLElement)?.closest('.touch-controls, .panel, button, input, select, label')
+        !(e.target as HTMLElement)?.closest('.touch-controls, .panel, .replay-deck, button, input, select, label')
       ) {
         this.isDragging = true;
         this.lastPointerX = e.clientX;
@@ -43,19 +51,27 @@ export class CameraRig {
       this.isDragging = false;
     });
     window.addEventListener('pointermove', (e) => {
-      if (!this.isDragging || this.mode !== 'biomechanics') return;
+      if (!this.isDragging) return;
       const dx = e.clientX - this.lastPointerX;
       const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
-      this.orbitYaw -= dx * 0.008;
-      this.orbitPitch = MathUtils.clamp(this.orbitPitch + dy * 0.006, -0.35, 0.95);
+      if (this.replayActive) {
+        this.replayAz -= dx * 0.009;
+        this.replayEl = MathUtils.clamp(this.replayEl + dy * 0.007, -0.12, 1.42);
+      } else if (this.mode === 'biomechanics') {
+        this.orbitYaw -= dx * 0.008;
+        this.orbitPitch = MathUtils.clamp(this.orbitPitch + dy * 0.006, -0.35, 0.95);
+      }
     });
     domElement.addEventListener(
       'wheel',
       (e) => {
-        if (this.mode !== 'biomechanics') return;
-        this.orbitRadius = MathUtils.clamp(this.orbitRadius + e.deltaY * 0.0018, 0.55, 3.6);
+        if (this.replayActive) {
+          this.replayDist = MathUtils.clamp(this.replayDist * Math.exp(e.deltaY * 0.001), 1.45, 9.5);
+        } else if (this.mode === 'biomechanics') {
+          this.orbitRadius = MathUtils.clamp(this.orbitRadius + e.deltaY * 0.0018, 0.55, 3.6);
+        }
       },
       { passive: true }
     );
@@ -76,6 +92,30 @@ export class CameraRig {
     if (yaw !== undefined) this.orbitYaw = yaw;
     if (pitch !== undefined) this.orbitPitch = MathUtils.clamp(pitch, -0.35, 0.95);
     if (radius !== undefined) this.orbitRadius = MathUtils.clamp(radius, 0.45, 5.2);
+  }
+
+  public setDynamicBwfFollow(enabled: boolean): void {
+    this.dynamicBwfFollow = enabled;
+  }
+
+  public isDynamicBwfFollow(): boolean {
+    return this.dynamicBwfFollow;
+  }
+
+  public setReplayOrbitActive(active: boolean): void {
+    this.replayActive = active;
+    this.isDragging = false;
+    if (active) {
+      this.replayAz = 0.72;
+      this.replayEl = 0.22;
+      this.replayDist = 4.65;
+    }
+  }
+
+  public setReplayOrbit(az?: number, el?: number, dist?: number): void {
+    if (az !== undefined) this.replayAz = az;
+    if (el !== undefined) this.replayEl = MathUtils.clamp(el, -0.12, 1.42);
+    if (dist !== undefined) this.replayDist = MathUtils.clamp(dist, 1.45, 9.5);
   }
 
   public triggerImpactKick(intensity: number): void {
@@ -116,10 +156,25 @@ export class CameraRig {
       const wideComp = aspect > 1.85 ? MathUtils.clamp((aspect - 1.85) * 9, 0, 5.5) : 0;
       const narrowComp = aspect < 1.35 ? MathUtils.clamp((1.35 - aspect) * 26, 0, 18) : 0;
       targetFov = 37 + wideComp + narrowComp;
-      const panX = MathUtils.clamp(shuttlePos.x * 0.16 + playerPos.x * 0.10, -0.85, 0.85);
-      const netZoom = MathUtils.clamp((3.2 - Math.abs(shuttlePos.z)) * 0.18, 0, 0.55);
-      this.desiredPos.set(panX, 6.1 - netZoom * 0.45, 11.4 - netZoom * 1.1);
-      this.desiredLook.set(panX * 0.65, 1.05, -0.45);
+      if (this.dynamicBwfFollow) {
+        const panX = MathUtils.clamp(playerPos.x * 0.34 + shuttlePos.x * 0.18, -1.35, 1.35);
+        const depthShift = Math.tanh((playerPos.z - 3.65) * 0.55);
+        const netZoom = MathUtils.clamp((3.4 - Math.abs(shuttlePos.z)) * 0.22, 0, 0.72);
+        const shuttleLiftY = MathUtils.clamp((shuttlePos.y - 1.3) * 0.14, 0, 0.52);
+        this.desiredPos.set(
+          panX,
+          5.95 + depthShift * 0.32 - netZoom * 0.42,
+          11.45 + depthShift * 0.75 - netZoom * 1.05
+        );
+        this.desiredLook.set(
+          panX * 0.55 + shuttlePos.x * 0.08,
+          1.02 + shuttleLiftY,
+          -0.42 + depthShift * 0.65
+        );
+      } else {
+        this.desiredPos.set(0, 6.1, 11.4);
+        this.desiredLook.set(0, 1.05, -0.45);
+      }
     } else {
       // Biomechanics view: full-body framing when zoomed out, crisp handle close-up when zoomed in!
       targetFov = 42;
@@ -137,7 +192,12 @@ export class CameraRig {
       );
     }
 
-    const alpha = isPaused && this.mode === 'biomechanics' ? Math.min(1, realDt * 18) : Math.min(1, realDt * 6.5);
+    const alpha =
+      isPaused && this.mode === 'biomechanics'
+        ? Math.min(1, realDt * 18)
+        : this.mode === 'bwf'
+          ? 1 - Math.exp(-realDt * 4.6)
+          : Math.min(1, realDt * 6.5);
     this.currentPos.lerp(this.desiredPos, alpha);
     this.currentLook.lerp(this.desiredLook, alpha);
 
@@ -164,23 +224,44 @@ export class CameraRig {
     this.camera.lookAt(this.currentLook);
   }
 
-  /** Dramatic low courtside TV highlight replay camera sweeping along the right-front sideline. */
-  public updateReplay(realDt: number, shuttlePos: Vector3, playerPos: Vector3, progress01: number): void {
-    const p = MathUtils.clamp(progress01, 0, 1);
+  /** Interactive 360° free-orbit slow-mo replay camera with focus switching (player / opponent / court). */
+  public updateReplay(
+    realDt: number,
+    shuttlePos: Vector3,
+    playerPos: Vector3,
+    _progress01: number,
+    opponentPos?: Vector3,
+    focus: ReplayFocus = 'player'
+  ): void {
+    if (focus === 'court') {
+      this.desiredLook.set(0, 1.05, 0);
+    } else if (focus === 'opponent') {
+      if (opponentPos) {
+        this.desiredLook.set(opponentPos.x, 1.12, opponentPos.z);
+      } else {
+        this.desiredLook.set(shuttlePos.x, Math.max(0.8, shuttlePos.y), shuttlePos.z);
+      }
+    } else {
+      this.desiredLook.set(playerPos.x, 1.12, playerPos.z);
+    }
+
+    const effDist = focus === 'court' ? Math.min(11.5, this.replayDist * 1.95) : this.replayDist;
+    const cosEl = Math.cos(this.replayEl);
     this.desiredPos.set(
-      MathUtils.lerp(5.1, 4.1, p),
-      MathUtils.lerp(1.85, 2.15, p),
-      MathUtils.lerp(6.5, 3.4, p)
+      MathUtils.clamp(this.desiredLook.x + Math.sin(this.replayAz) * cosEl * effDist, -9.5, 9.5),
+      Math.max(0.20, this.desiredLook.y + Math.sin(this.replayEl) * effDist),
+      MathUtils.clamp(this.desiredLook.z + Math.cos(this.replayAz) * cosEl * effDist, -13.5, 13.5)
     );
-    this.desiredLook.set(
-      playerPos.x * 0.65 + shuttlePos.x * 0.35,
-      MathUtils.clamp(1.15 + shuttlePos.y * 0.12, 0.95, 1.85),
-      playerPos.z * 0.65 + shuttlePos.z * 0.35
-    );
-    const alpha = Math.min(1, realDt * 7.5);
+
+    const aspect = this.camera.aspect;
+    const wideComp = aspect > 1.85 ? MathUtils.clamp((aspect - 1.85) * 8, 0, 5) : 0;
+    const narrowComp = aspect < 1.35 ? MathUtils.clamp((1.35 - aspect) * 24, 0, 16) : 0;
+    const targetFov = 44 + wideComp + narrowComp;
+
+    const alpha = 1 - Math.exp(-realDt * 12);
     this.currentPos.lerp(this.desiredPos, alpha);
     this.currentLook.lerp(this.desiredLook, alpha);
-    this.camera.fov = MathUtils.lerp(this.camera.fov, 42, Math.min(1, realDt * 8));
+    this.camera.fov = MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, realDt * 8));
     this.camera.updateProjectionMatrix();
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLook);

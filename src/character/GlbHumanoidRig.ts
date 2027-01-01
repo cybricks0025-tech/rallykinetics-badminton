@@ -16,9 +16,19 @@ import {
   Vector3,
 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {
+  solveTwoBoneArmIK,
+  type ArmIKDimensions,
+  type ArmIKTarget,
+} from './ArmIKSolver.ts';
 import type { GripVisualState } from './GripSystem.ts';
 import type { SkeletonPose } from './HumanoidRig.ts';
-import { LEG_IK, type LegIKDimensions, solveTwoBoneLegIK } from './LegIKSolver.ts';
+import {
+  computeClampedHipDrop,
+  LEG_IK,
+  type LegIKDimensions,
+  solveTwoBoneLegIK,
+} from './LegIKSolver.ts';
 import { buildDetailedRacket, type RacketAssembly } from './RacketBuilder.ts';
 import type {
   ICharacterRig,
@@ -376,6 +386,10 @@ export class GlbHumanoidRig implements ICharacterRig {
     hipSocketY: LEG_IK.HIP_SOCKET_Y,
     standingHipY: 0.94,
   };
+  private armDims: ArmIKDimensions = {
+    upperArmLen: 0.30,
+    forearmLen: 0.265,
+  };
 
   private readonly racket: RacketAssembly;
   private readonly racketMount = new Group();
@@ -592,6 +606,14 @@ export class GlbHumanoidRig implements ICharacterRig {
       hipSocketY: pHips && pRThigh ? pRThigh.y - pHips.y : LEG_IK.HIP_SOCKET_Y,
       standingHipY: pHips ? pHips.y : 0.94,
     };
+
+    // Measure exact GLB right-arm geometry for analytical 2-Bone Arm IK
+    const pRUpper = bindPos.get('rUpperArm');
+    const pRFore = bindPos.get('rForearm');
+    const pRHand = bindPos.get('rHand');
+    const upperArmLen = pRUpper && pRFore ? MathUtils.clamp(pRUpper.distanceTo(pRFore), 0.22, 0.38) : 0.30;
+    const forearmLen = pRFore && pRHand ? MathUtils.clamp(pRFore.distanceTo(pRHand), 0.20, 0.35) : 0.265;
+    this.armDims = { upperArmLen, forearmLen };
 
     // Scale-compensated handshake racket mount in canonical palm space
     const handBone = this.bones.rHand ?? this.bones.rForearm;
@@ -1030,7 +1052,12 @@ export class GlbHumanoidRig implements ICharacterRig {
     bone.quaternion.copy(rest).multiply(this._qTmp);
   }
 
-  private applyCanonicalUpperBody(pose: SkeletonPose, grip: GripVisualState, dampTorsoTwist = false): void {
+  private applyCanonicalUpperBody(
+    pose: SkeletonPose,
+    grip: GripVisualState,
+    dampTorsoTwist = false,
+    armIK?: ArmIKTarget
+  ): void {
     let spineYaw = pose.spineRot[1];
     let chestYaw = pose.chestRot[1];
     let headYaw = pose.headRot[1];
@@ -1079,6 +1106,37 @@ export class GlbHumanoidRig implements ICharacterRig {
 
     this._qRHand.copy(this._qRFore).multiply(this._qTmp.setFromEuler(this._euler.set(pose.rWristRot[0], pose.rWristRot[1], pose.rWristRot[2], 'XYZ')));
     this.applyCharWorld('rHand', this._qRHand);
+
+    // Analytical 2-Bone Right-Arm IK (places racket sweet spot on live contact point cleanly)
+    if (armIK && armIK.weight > 0.01 && this.bones.rUpperArm && this.bones.rForearm && this.bones.rHand) {
+      const w = MathUtils.clamp(armIK.weight, 0, 1);
+      this.root.updateMatrixWorld(true);
+      const shoulderWorld = this.bones.rUpperArm.getWorldPosition(this._rHipSocketWorld);
+      const handWorld = this.bones.rHand.getWorldPosition(this._lHipSocketWorld);
+      const headWorld = this.racket.headPoint.getWorldPosition(this._worldPos);
+      const sol = solveTwoBoneArmIK(
+        shoulderWorld,
+        handWorld,
+        headWorld,
+        this.root.quaternion,
+        this._qRHand,
+        armIK,
+        this.armDims,
+        pose.rForearmTwist
+      );
+      if (w < 0.99) {
+        this._qRUpper.slerp(sol.upperArmCharQuat, w);
+        this._qRFore.slerp(sol.forearmCharQuat, w);
+        this._qRHand.slerp(sol.handCharQuat, w);
+      } else {
+        this._qRUpper.copy(sol.upperArmCharQuat);
+        this._qRFore.copy(sol.forearmCharQuat);
+        this._qRHand.copy(sol.handCharQuat);
+      }
+      this.applyCharWorld('rUpperArm', this._qRUpper);
+      this.applyCharWorld('rForearm', this._qRFore);
+      this.applyCharWorld('rHand', this._qRHand);
+    }
 
     // Wrap skinned right-hand fingers convincingly around the octagonal handle (grip-specific thumb & trigger index)
     const activeGrip = grip.activeGrip;
@@ -1175,7 +1233,11 @@ export class GlbHumanoidRig implements ICharacterRig {
     this.bones.hips.updateMatrixWorld(true);
   }
 
-  private applyCanonicalLowerBody(pose: SkeletonPose, legIK?: LegIKFrame): void {
+  private applyCanonicalLowerBody(
+    pose: SkeletonPose,
+    legIK?: LegIKFrame,
+    useMocapBlend = false
+  ): void {
     // Always compute canonical FK leg character-space quaternions first for smooth partial IK blending
     const fkRThigh = this._qRThigh.copy(this._qHips).multiply(this._qTmp.setFromEuler(this._euler.set(pose.rHipRot[0], pose.rHipRot[1], pose.rHipRot[2], 'XYZ')));
     const fkRShin = this._qRShin.copy(fkRThigh).multiply(this._qTmp.setFromEuler(this._euler.set(-pose.rKneeFlex, 0, 0, 'XYZ')));
@@ -1194,6 +1256,29 @@ export class GlbHumanoidRig implements ICharacterRig {
       // Compute exact world hip socket positions matching GLB skeleton
       this._rHipSocketWorld.set(this.legDims.hipSocketX, this.legDims.hipSocketY, 0).applyQuaternion(this._qHipsWorld).add(this._worldPos);
       this._lHipSocketWorld.set(-this.legDims.hipSocketX, this.legDims.hipSocketY, 0).applyQuaternion(this._qHipsWorld).add(this._worldPos);
+
+      // Lower hips naturally when planted feet approach max leg reach (pure procedural LegIK only;
+      // mocap locomotion already supplies authentic pelvis bounce height via mocapHipsY)
+      if (!useMocapBlend) {
+        const hipDrop = computeClampedHipDrop(
+          this._rHipSocketWorld,
+          this._lHipSocketWorld,
+          legIK.left,
+          legIK.right,
+          this.legDims
+        );
+        if (hipDrop > 1e-4) {
+          const appliedDrop = hipDrop * w;
+          const m = this.hipsParentInvMat.elements;
+          this.bones.hips.position.x -= m[4] * appliedDrop;
+          this.bones.hips.position.y -= m[5] * appliedDrop;
+          this.bones.hips.position.z -= m[6] * appliedDrop;
+          this.bones.hips.updateMatrixWorld(true);
+          this.bones.hips.getWorldPosition(this._worldPos);
+          this._rHipSocketWorld.set(this.legDims.hipSocketX, this.legDims.hipSocketY, 0).applyQuaternion(this._qHipsWorld).add(this._worldPos);
+          this._lHipSocketWorld.set(-this.legDims.hipSocketX, this.legDims.hipSocketY, 0).applyQuaternion(this._qHipsWorld).add(this._worldPos);
+        }
+      }
 
       const rSol = solveTwoBoneLegIK(this._rHipSocketWorld, this._qHipsWorld, legIK.right, true, this.legDims);
       const lSol = solveTwoBoneLegIK(this._lHipSocketWorld, this._qHipsWorld, legIK.left, false, this.legDims);
@@ -1291,7 +1376,13 @@ export class GlbHumanoidRig implements ICharacterRig {
     }
   }
 
-  public applyPose(pose: SkeletonPose, grip: GripVisualState, dt = 0.016, legIK?: LegIKFrame): void {
+  public applyPose(
+    pose: SkeletonPose,
+    grip: GripVisualState,
+    dt = 0.016,
+    legIK?: LegIKFrame,
+    armIK?: ArmIKTarget
+  ): void {
     // Prevent stale mocap snapshots from sticking when applyPose is called directly (e.g. Pose Lab).
     // Note: dt <= 0.0005 marks an in-frame contact-aim refinement pass, so preserve this frame's blend state.
     const isRefinementPass = dt <= 0.0005;
@@ -1328,7 +1419,7 @@ export class GlbHumanoidRig implements ICharacterRig {
 
     // Lower body: keep legIK continuously blended underneath mocap so crossing locoBlendWeight=0.005 never snaps!
     const useMocapBlend = this.hasMocapSnapshot && this.locoBlendWeight > 0.005;
-    this.applyCanonicalLowerBody(pose, legIK);
+    this.applyCanonicalLowerBody(pose, legIK, useMocapBlend);
 
     // Smoothly blend lower body toward 2D mocap locomotion snapshot (upper body stays crisp over actual pelvis!)
     if (useMocapBlend) {
@@ -1411,12 +1502,17 @@ export class GlbHumanoidRig implements ICharacterRig {
     }
 
     // Upper body (always 1.0 weight): spine, chest, head, clavicles, arms, racket & fingers
-    this.applyCanonicalUpperBody(pose, grip, useMocapBlend);
+    this.applyCanonicalUpperBody(pose, grip, useMocapBlend, armIK);
   }
 
   public getRacketHeadWorldPosition(): Vector3 {
     this.racket.headPoint.getWorldPosition(this._worldPos);
     return this._worldPos.clone();
+  }
+
+  public getRacketHeadWorldTransform(outPos: Vector3, outQuat: Quaternion): void {
+    this.racket.headPoint.getWorldPosition(outPos);
+    this.racket.headPoint.getWorldQuaternion(outQuat);
   }
 
   public getRacketHandWorldPosition(): Vector3 {

@@ -1,4 +1,5 @@
 import { type ShotType, type TimingQuality } from '../config/constants.ts';
+import type { ContactZone } from '../physics/RacketContact.ts';
 
 function makeSoftClipCurve(amount = 2.4): Float32Array<ArrayBuffer> {
   const n = 256;
@@ -232,14 +233,86 @@ export class AudioManager {
     });
   }
 
+  /** Hollow carbon-graphite frame mishit knock ("TOK / CLACK") with zero string ping */
+  public playFrameMishit(distanceGain = 1.0, speedKmh?: number): void {
+    this.withRunningContext('hit:frame', (ctx, out) => {
+      if (!this.noiseBuffer) return;
+      const now = ctx.currentTime;
+      const jitter = 0.94 + Math.random() * 0.12;
+      const speedFactor =
+        speedKmh !== undefined ? Math.max(-0.12, Math.min(0.32, (speedKmh - 90) / 240)) : 0;
+      const level = Math.max(0.25, distanceGain * (1 + speedFactor * 0.25));
+
+      const frameGain = ctx.createGain();
+      frameGain.gain.setValueAtTime(level, now);
+      if (distanceGain < 0.8) {
+        const distLP = ctx.createBiquadFilter();
+        distLP.type = 'lowpass';
+        distLP.frequency.value = 3400;
+        frameGain.connect(distLP).connect(out);
+      } else {
+        frameGain.connect(out);
+      }
+      if (this.reverbNode) {
+        frameGain.connect(this.reverbNode);
+      }
+
+      // 1. Woody carbon frame body thud
+      const bodyOsc = ctx.createOscillator();
+      const bodyGain = ctx.createGain();
+      bodyOsc.type = 'triangle';
+      bodyOsc.frequency.setValueAtTime(445 * jitter, now);
+      bodyOsc.frequency.exponentialRampToValueAtTime(275 * jitter, now + 0.072);
+      bodyGain.gain.setValueAtTime(0.58, now);
+      bodyGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+      bodyOsc.connect(bodyGain).connect(frameGain);
+      bodyOsc.start(now);
+      bodyOsc.stop(now + 0.085);
+
+      // 2. Hollow graphite shell overtone
+      const shellOsc = ctx.createOscillator();
+      const shellGain = ctx.createGain();
+      shellOsc.type = 'sine';
+      shellOsc.frequency.setValueAtTime(920 * jitter, now);
+      shellOsc.frequency.exponentialRampToValueAtTime(620 * jitter, now + 0.055);
+      shellGain.gain.setValueAtTime(0.30, now);
+      shellGain.gain.exponentialRampToValueAtTime(0.001, now + 0.058);
+      shellOsc.connect(shellGain).connect(frameGain);
+      shellOsc.start(now);
+      shellOsc.stop(now + 0.068);
+
+      // 3. Dry tight rim impact click
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1150 * jitter, now);
+      bp.Q.value = 2.4;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.62, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.042);
+      noise.connect(bp).connect(nGain).connect(frameGain);
+      noise.start(now);
+      noise.stop(now + 0.052);
+    });
+  }
+
   public playHit(
     shotType: ShotType,
     quality: TimingQuality = 'perfect',
     distanceGain = 1.0,
     speedKmh?: number,
-    isSuperSmash = false
+    isSuperSmash = false,
+    contactZone: ContactZone = 'sweet'
   ): void {
-    this.withRunningContext(isSuperSmash ? 'hit:superSmash' : `hit:${shotType}`, (ctx, out) => {
+    if (contactZone === 'frame' && !isSuperSmash) {
+      this.playFrameMishit(distanceGain, speedKmh);
+      return;
+    }
+    const isOffCenter = contactZone === 'off_center' && !isSuperSmash;
+    this.withRunningContext(
+      isSuperSmash ? 'hit:superSmash' : isOffCenter ? `hit:offCenter:${shotType}` : `hit:${shotType}`,
+      (ctx, out) => {
       if (!this.noiseBuffer) return;
       const now = ctx.currentTime;
       const jitter = 0.96 + Math.random() * 0.08;
@@ -290,8 +363,9 @@ export class AudioManager {
       const pSpec = isSuperSmash
         ? { f1: 2060, f2: 3540, dur: 0.165, gain: 0.56 }
         : pingSpecs[shotType];
-      const pitchMul = jitter * (isMishit ? 0.84 : 1.0) * (1 + speedFactor * 0.22);
-      const ringDur = isMishit ? pSpec.dur * 0.75 : pSpec.dur;
+      const pitchMul =
+        jitter * (isMishit ? 0.84 : isOffCenter ? 0.89 : 1.0) * (1 + speedFactor * 0.22);
+      const ringDur = isMishit ? pSpec.dur * 0.75 : isOffCenter ? pSpec.dur * 0.80 : pSpec.dur;
 
       const o1 = ctx.createOscillator();
       const g1 = ctx.createGain();
@@ -329,6 +403,20 @@ export class AudioManager {
         o3.connect(g3).connect(hitGain);
         o3.start(now);
         o3.stop(now + 0.18);
+      }
+
+      // Subtle low-gain dull frame resonance for off-center stringbed strikes
+      if (isOffCenter) {
+        const dullOsc = ctx.createOscillator();
+        const dullGain = ctx.createGain();
+        dullOsc.type = 'triangle';
+        dullOsc.frequency.setValueAtTime(540 * jitter, now);
+        dullOsc.frequency.exponentialRampToValueAtTime(360 * jitter, now + 0.048);
+        dullGain.gain.setValueAtTime(0.16, now);
+        dullGain.gain.exponentialRampToValueAtTime(0.001, now + 0.052);
+        dullOsc.connect(dullGain).connect(hitGain);
+        dullOsc.start(now);
+        dullOsc.stop(now + 0.06);
       }
 
       // 2. Cork Impact Punch (low-mid thump)

@@ -7,6 +7,7 @@ export interface PostureContext {
   velocity: Vector3; // world m/s
   isStroking: boolean;
   shuttlePos: Vector3 | null; // null → look at the net
+  shuttleVelocity?: Vector3 | null; // optional 75ms predictive gaze look-ahead
   isServeReady?: boolean;
 }
 
@@ -75,8 +76,8 @@ export class DynamicPostureLayer {
 
     // Negative pitch = lean forward; braking (accFwd < 0) → lean back
     const pitchTarget = -MathUtils.clamp(accFwd * 0.005, -0.10, 0.14) - MathUtils.clamp(velFwd * 0.018, 0, 0.08);
-    // Negative Z roll = lean toward +X (right)
-    const rollTarget = -MathUtils.clamp(accRight * 0.004, -0.09, 0.09);
+    // Negative Z roll = lean toward +X (right) with athletic shoulder tilt asymmetry
+    const rollTarget = -MathUtils.clamp(accRight * 0.0046 + ctx.velocity.x * 0.009, -0.11, 0.11);
 
     const k = 150;
     const c = 2 * Math.sqrt(k) * 0.6; // under-damped → organic inertia with slight overshoot
@@ -102,8 +103,8 @@ export class DynamicPostureLayer {
     const out: SkeletonPose = {
       ...pose,
       hipsRot: [pose.hipsRot[0] + p * 0.45, pose.hipsRot[1], pose.hipsRot[2]],
-      spineRot: [pose.spineRot[0] + p * 0.35, pose.spineRot[1] + yawLag * 0.45, pose.spineRot[2] + r * 0.6],
-      chestRot: [pose.chestRot[0] + p * 0.2, pose.chestRot[1] + yawLag * 0.55, pose.chestRot[2] + r * 0.4],
+      spineRot: [pose.spineRot[0] + p * 0.35, pose.spineRot[1] + yawLag * 0.45, pose.spineRot[2] + r * 0.55],
+      chestRot: [pose.chestRot[0] + p * 0.2, pose.chestRot[1] + yawLag * 0.55, pose.chestRot[2] + r * 0.52],
       headRot: [pose.headRot[0] - p * 0.85, pose.headRot[1] - yawLag * 0.5, pose.headRot[2] - r * 0.9],
     };
 
@@ -122,20 +123,29 @@ export class DynamicPostureLayer {
       out.lElbowFlex = out.lElbowFlex + Math.sin(t * Math.PI * 2 * 0.5 + 2.0) * 0.02 * idleW;
     }
 
-    // Head/eye tracking of the shuttle (authored stroke heads take over during swings)
-    this.trackW += ((ctx.isStroking ? 0 : 0.85) - this.trackW) * Math.min(1, dt * 8);
+    // Persistent predictive head/eye tracking of the shuttle (stays active through swings!)
+    const targetTrackW = ctx.isServeReady ? 0.25 : ctx.isStroking ? 0.62 : 0.88;
+    this.trackW += (targetTrackW - this.trackW) * (1 - Math.exp(-dt / 0.11));
     if (this.trackW > 0.01) {
-      const tgt = ctx.shuttlePos ?? NET_LOOK;
-      const dx = tgt.x - ctx.playerPos.x;
-      const dz = tgt.z - ctx.playerPos.z;
+      const baseTgt = ctx.shuttlePos ?? NET_LOOK;
+      let tx = baseTgt.x;
+      let ty = baseTgt.y;
+      let tz = baseTgt.z;
+      if (ctx.shuttlePos && ctx.shuttleVelocity) {
+        tx += ctx.shuttleVelocity.x * 0.075;
+        ty = Math.max(0.15, ty + ctx.shuttleVelocity.y * 0.075);
+        tz += ctx.shuttleVelocity.z * 0.075;
+      }
+      const dx = tx - ctx.playerPos.x;
+      const dz = tz - ctx.playerPos.z;
       const horiz = Math.max(0.3, Math.hypot(dx, dz));
       const worldYaw = Math.atan2(-dx, -dz); // + = shuttle to the left
       const bodyYaw = out.hipsRot[1] + out.spineRot[1] + out.chestRot[1];
-      const desiredYaw = MathUtils.clamp(wrapAngle(worldYaw - bodyYaw), -1.15, 1.15);
-      const lookUp = Math.atan2(tgt.y - 1.62, horiz);
+      const desiredYaw = MathUtils.clamp(wrapAngle(worldYaw - bodyYaw), -1.18, 1.18);
+      const lookUp = Math.atan2(ty - 1.62, horiz);
       const torsoPitch = out.hipsRot[0] + out.spineRot[0] + out.chestRot[0];
-      const desiredPitch = MathUtils.clamp(lookUp - torsoPitch, -0.45, 1.05);
-      const hl = Math.min(1, dt * 9);
+      const desiredPitch = MathUtils.clamp(lookUp - torsoPitch, -0.48, 0.95);
+      const hl = 1 - Math.exp(-dt / 0.085);
       this.headYaw += (desiredYaw - this.headYaw) * hl;
       this.headPitch += (desiredPitch - this.headPitch) * hl;
       out.headRot = [

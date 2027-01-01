@@ -71,8 +71,16 @@ export function solveTwoBoneLegIK(
   const minReach = dims?.minReach ?? LEG_IK.MIN_REACH;
   const maxReach = dims?.maxReach ?? (dims ? (L1 + L2) * 0.985 : LEG_IK.MAX_REACH);
 
-  // Target ankle joint sits ankleSoleY above the grounded sole target
-  _ankleWorld.set(target.worldPos.x, target.worldPos.y + ankleSoleY, target.worldPos.z);
+  // Target ankle joint lifts geometrically as foot pitches so heel & forefoot never clip below court mat
+  const L_TOE = 0.105; // metatarsal ball forward offset
+  const L_HEEL = 0.055; // heel contact backward offset
+  const p = target.footPitch;
+  const minLocalY = Math.min(
+    -ankleSoleY * Math.cos(p) + L_TOE * Math.sin(p),
+    -ankleSoleY * Math.cos(p) - L_HEEL * Math.sin(p)
+  );
+  const effectiveAnkleLift = Math.min(ankleSoleY + 0.025, Math.max(ankleSoleY, -minLocalY));
+  _ankleWorld.set(target.worldPos.x, target.worldPos.y + effectiveAnkleLift, target.worldPos.z);
 
   // Express hip→ankle vector in hips-local space
   _hipsInv.copy(hipsWorldQuat).invert();
@@ -145,4 +153,49 @@ export function solveTwoBoneLegIK(
   const ankleQuat = _qShinWorld.clone().invert().multiply(_qFootWorld);
 
   return { hipQuat, kneeFlex, ankleQuat };
+}
+
+const _dropAnkle = new Vector3();
+
+/**
+ * Returns the minimum non-negative world Y drop (0..0.24m) required on the hips so
+ * neither planted foot exceeds 99.2% of max leg reach during wide lunges or scissor landings.
+ */
+export function computeClampedHipDrop(
+  rHipSocketWorld: Vector3,
+  lHipSocketWorld: Vector3,
+  leftTarget: FootIKTarget,
+  rightTarget: FootIKTarget,
+  dims?: Partial<LegIKDimensions>
+): number {
+  const L1 = dims?.thighLen ?? LEG_IK.THIGH_LEN;
+  const L2 = dims?.shinLen ?? LEG_IK.SHIN_LEN;
+  const ankleSoleY = dims?.ankleSoleY ?? LEG_IK.ANKLE_SOLE_Y;
+  const safeMax = (dims?.maxReach ?? (L1 + L2) * 0.985) * 0.992;
+
+  let requiredDrop = 0;
+  const pairs: [Vector3, FootIKTarget][] = [
+    [lHipSocketWorld, leftTarget],
+    [rHipSocketWorld, rightTarget],
+  ];
+
+  for (let i = 0; i < pairs.length; i++) {
+    const hip = pairs[i][0];
+    const tgt = pairs[i][1];
+    _dropAnkle.set(tgt.worldPos.x, tgt.worldPos.y + ankleSoleY, tgt.worldPos.z);
+    const dx = hip.x - _dropAnkle.x;
+    const dz = hip.z - _dropAnkle.z;
+    const horizSq = dx * dx + dz * dz;
+    const dy = hip.y - _dropAnkle.y;
+    const distSq = horizSq + dy * dy;
+    if (distSq > safeMax * safeMax) {
+      const allowedDy = Math.sqrt(Math.max(0.04, safeMax * safeMax - horizSq));
+      const drop = dy - allowedDy;
+      if (drop > requiredDrop) {
+        requiredDrop = drop;
+      }
+    }
+  }
+
+  return MathUtils.clamp(requiredDrop, 0, 0.24);
 }

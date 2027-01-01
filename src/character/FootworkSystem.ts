@@ -1,7 +1,16 @@
 import { MathUtils, Vector3 } from 'three';
 import { type SkeletonPose } from './HumanoidRig.ts';
 import { type LegIKFrame } from './RigAdapter.ts';
-import { READY_POSE } from './StrokeKinematics.ts';
+import { READY_POSE, type StrokeId } from './StrokeKinematics.ts';
+
+export interface StrokeFootworkContext {
+  strokeId: StrokeId;
+  strokeU: number;
+  impactU: number;
+  prepU: number;
+  contactWorldPos: Vector3 | null;
+  isAirborne: boolean;
+}
 
 export type FootworkMode =
   | 'idle'
@@ -124,6 +133,19 @@ export class FootworkController {
   private lungeStartYawR = 0;
   private lungeHasEntry = false;
 
+  // Grounded stroke foot-locking state (scissor-kick, BH pivot, lunge plant, drive base)
+  private activeStrokeKey: string | null = null;
+  private readonly strokeEntryL = new Vector3();
+  private readonly strokeEntryR = new Vector3();
+  private strokeEntryYawL = 0;
+  private strokeEntryYawR = 0;
+  private readonly strokeBasePos = new Vector3();
+  private strokeLocked = false;
+  private readonly strokeLockL = new Vector3();
+  private readonly strokeLockR = new Vector3();
+  private strokeLockYawL = 0;
+  private strokeLockYawR = 0;
+
   private captureLungeEntry(): void {
     this.lungeStartL.copy(this._outL);
     this.lungeStartL.y = 0;
@@ -235,6 +257,8 @@ export class FootworkController {
     this.debugTelemetry.rightSteps = 0;
     this.debugTelemetry.teleports = 0;
     this.lungeHasEntry = false;
+    this.activeStrokeKey = null;
+    this.strokeLocked = false;
     this.initialized = false;
     if (worldPos) {
       this.snapFeetAround(worldPos, 1);
@@ -323,7 +347,8 @@ export class FootworkController {
     localVx: number,
     localVz: number,
     hasMoveInput: boolean,
-    facingSign: 1 | -1 = 1
+    facingSign: 1 | -1 = 1,
+    strokeCtx?: StrokeFootworkContext
   ): FootworkOutput {
     if (!this.initialized) {
       this.snapFeetAround(worldPos, facingSign);
@@ -334,6 +359,13 @@ export class FootworkController {
     this.splitBoostTimer = Math.max(0, this.splitBoostTimer - dt);
     this.lungeTimer = Math.max(0, this.lungeTimer - dt);
     this.brakeTimer = Math.max(0, this.brakeTimer - dt);
+
+    // === Grounded Stroke Foot-Locking (Scissor-Kick, BH Pivot, Forecourt Lunge, Drive Base) ===
+    if (strokeCtx && !strokeCtx.isAirborne) {
+      return this.updateStrokeFootwork(dt, worldPos, facingSign, strokeCtx);
+    }
+    this.activeStrokeKey = null;
+    this.strokeLocked = false;
 
     const speed = Math.hypot(localVx, localVz);
     const worldVx = localVx * facingSign;
@@ -841,6 +873,275 @@ export class FootworkController {
     };
 
     return { pose, legIK };
+  }
+
+  private updateStrokeFootwork(
+    _dt: number,
+    worldPos: Vector3,
+    facingSign: 1 | -1,
+    ctx: StrokeFootworkContext
+  ): FootworkOutput {
+    const f = facingSign;
+    const baseYaw = f > 0 ? 0 : Math.PI;
+    const u = MathUtils.clamp(ctx.strokeU, 0, 1);
+
+    if (this.activeStrokeKey !== ctx.strokeId) {
+      this.activeStrokeKey = ctx.strokeId;
+      this.strokeEntryL.copy(this._outL);
+      this.strokeEntryL.y = 0;
+      this.strokeEntryR.copy(this._outR);
+      this.strokeEntryR.y = 0;
+      this.strokeEntryYawL = this.leftFoot.yaw;
+      this.strokeEntryYawR = this.rightFoot.yaw;
+      this.strokeBasePos.copy(worldPos);
+      this.strokeLocked = false;
+    }
+
+    let lx = this._outL.x;
+    let ly = 0;
+    let lz = this._outL.z;
+    let rx = this._outR.x;
+    let ry = 0;
+    let rz = this._outR.z;
+    let yawL = this.leftFoot.yaw;
+    let yawR = this.rightFoot.yaw;
+    let pitchL = 0;
+    let pitchR = 0;
+
+    const id = ctx.strokeId;
+    const isFhOverhead = id === 'fh_clear' || id === 'fh_smash' || id === 'fh_drop';
+    const isBhOverhead = id === 'bh_clear' || id === 'bh_drop';
+    const isLunge = id === 'fh_net' || id === 'bh_net' || id === 'fh_lift' || id === 'bh_lift';
+
+    if (isFhOverhead) {
+      const swapStart = Math.max(ctx.prepU + 0.04, ctx.impactU - 0.12);
+      const swapEnd = Math.min(0.92, ctx.impactU + 0.24);
+      const sideLX = worldPos.x - 0.16 * f;
+      const sideLZ = worldPos.z - 0.20 * f;
+      const sideRX = worldPos.x + 0.19 * f;
+      const sideRZ = worldPos.z + 0.26 * f;
+      const sideYawL = baseYaw - 0.62;
+      const sideYawR = baseYaw - 1.05;
+
+      const landLX = worldPos.x - 0.18 * f;
+      const landLZ = worldPos.z + 0.28 * f;
+      const landRX = worldPos.x + 0.16 * f;
+      const landRZ = worldPos.z - 0.30 * f;
+      const landYawL = baseYaw + 0.24;
+      const landYawR = baseYaw - 0.18;
+
+      if (u <= swapStart) {
+        const p = MathUtils.smoothstep(u, ctx.prepU, swapStart);
+        lx = MathUtils.lerp(this.strokeEntryL.x, sideLX, p);
+        lz = MathUtils.lerp(this.strokeEntryL.z, sideLZ, p);
+        rx = MathUtils.lerp(this.strokeEntryR.x, sideRX, p);
+        rz = MathUtils.lerp(this.strokeEntryR.z, sideRZ, p);
+        yawL = this.strokeEntryYawL + shortestAngleDiff(this.strokeEntryYawL, sideYawL) * p;
+        yawR = this.strokeEntryYawR + shortestAngleDiff(this.strokeEntryYawR, sideYawR) * p;
+        pitchL = -0.06 * p;
+        pitchR = -0.10 * p;
+      } else if (u < swapEnd) {
+        const s = MathUtils.clamp((u - swapStart) / Math.max(0.08, swapEnd - swapStart), 0, 1);
+        const e = s * s * (3 - 2 * s);
+        const arc = 4 * s * (1 - s);
+        lx = MathUtils.lerp(sideLX, landLX, e);
+        lz = MathUtils.lerp(sideLZ, landLZ, e);
+        ly = 0.095 * arc;
+        rx = MathUtils.lerp(sideRX, landRX, e);
+        rz = MathUtils.lerp(sideRZ, landRZ, e);
+        ry = 0.135 * arc;
+        yawL = sideYawL + shortestAngleDiff(sideYawL, landYawL) * e;
+        yawR = sideYawR + shortestAngleDiff(sideYawR, landYawR) * e;
+        pitchL = -0.18 * Math.sin(Math.PI * s);
+        pitchR = -0.24 * (1 - s) + 0.18 * s;
+      } else {
+        if (!this.strokeLocked) {
+          this.strokeLocked = true;
+          this.strokeLockL.set(landLX, 0, landLZ);
+          this.strokeLockR.set(landRX, 0, landRZ);
+          this.strokeLockYawL = landYawL;
+          this.strokeLockYawR = landYawR;
+        }
+        const settle = MathUtils.clamp((u - swapEnd) / Math.max(0.08, 1 - swapEnd), 0, 1);
+        lx = this.strokeLockL.x;
+        lz = this.strokeLockL.z;
+        rx = this.strokeLockR.x;
+        rz = this.strokeLockR.z;
+        yawL = this.strokeLockYawL;
+        yawR = this.strokeLockYawR;
+        pitchR = 0.14 * (1 - settle);
+        pitchL = -0.06 * (1 - settle);
+      }
+      this.mode = 'rear_fh';
+    } else if (isBhOverhead) {
+      const plantU = Math.max(ctx.prepU + 0.05, ctx.impactU - 0.03);
+      const tgtLX = this.strokeBasePos.x + 0.12 * f;
+      const tgtLZ = this.strokeBasePos.z - 0.14 * f;
+      const tgtRX = this.strokeBasePos.x - 0.28 * f;
+      const tgtRZ = this.strokeBasePos.z + 0.26 * f;
+      const tgtYawL = baseYaw + 0.48;
+      const tgtYawR = baseYaw + 1.55;
+
+      if (u < plantU) {
+        const p = MathUtils.clamp((u - ctx.prepU) / Math.max(0.06, plantU - ctx.prepU), 0, 1);
+        const e = p * p * (3 - 2 * p);
+        lx = MathUtils.lerp(this.strokeEntryL.x, tgtLX, e);
+        lz = MathUtils.lerp(this.strokeEntryL.z, tgtLZ, e);
+        rx = MathUtils.lerp(this.strokeEntryR.x, tgtRX, e);
+        rz = MathUtils.lerp(this.strokeEntryR.z, tgtRZ, e);
+        ry = 0.105 * Math.sin(Math.PI * p);
+        yawL = this.strokeEntryYawL + shortestAngleDiff(this.strokeEntryYawL, tgtYawL) * e;
+        yawR = this.strokeEntryYawR + shortestAngleDiff(this.strokeEntryYawR, tgtYawR) * e;
+        pitchR = 0.22 * Math.sin(Math.PI * p);
+      } else {
+        lx = tgtLX;
+        lz = tgtLZ;
+        rx = tgtRX;
+        rz = tgtRZ;
+        yawL = tgtYawL;
+        yawR = tgtYawR;
+        pitchR = 0;
+        pitchL = -0.05;
+      }
+      this.mode = 'rear_bh';
+    } else if (isLunge) {
+      const isBh = id === 'bh_net' || id === 'bh_lift';
+      const plantU = Math.max(ctx.prepU + 0.05, ctx.impactU - 0.03);
+      const bearing = ctx.contactWorldPos
+        ? MathUtils.clamp(
+            Math.atan2(
+              (ctx.contactWorldPos.x - worldPos.x) * f,
+              Math.max(0.25, (worldPos.z - ctx.contactWorldPos.z) * f)
+            ),
+            -1.05,
+            1.05
+          )
+        : isBh
+          ? -0.42
+          : 0.28;
+      const reach = ctx.contactWorldPos
+        ? MathUtils.clamp(
+            Math.hypot(ctx.contactWorldPos.x - worldPos.x, ctx.contactWorldPos.z - worldPos.z) * 0.55,
+            0.36,
+            0.52
+          )
+        : 0.44;
+      const tgtRX = this.strokeBasePos.x + Math.sin(bearing) * reach * f;
+      const tgtRZ = this.strokeBasePos.z - Math.cos(bearing) * reach * f;
+      const tgtLX = this.strokeBasePos.x - 0.16 * f - Math.sin(bearing) * 0.12 * f;
+      const tgtLZ = this.strokeBasePos.z + 0.34 * f;
+      const tgtYawR = baseYaw - bearing;
+      const tgtYawL = baseYaw + 0.65;
+
+      if (u < plantU) {
+        const p = MathUtils.clamp((u - ctx.prepU) / Math.max(0.06, plantU - ctx.prepU), 0, 1);
+        const e = p * p * (3 - 2 * p);
+        rx = MathUtils.lerp(this.strokeEntryR.x, tgtRX, e);
+        rz = MathUtils.lerp(this.strokeEntryR.z, tgtRZ, e);
+        ry = 0.09 * Math.sin(Math.PI * p);
+        lx = MathUtils.lerp(this.strokeEntryL.x, tgtLX, e);
+        lz = MathUtils.lerp(this.strokeEntryL.z, tgtLZ, e);
+        yawR = this.strokeEntryYawR + shortestAngleDiff(this.strokeEntryYawR, tgtYawR) * e;
+        yawL = this.strokeEntryYawL + shortestAngleDiff(this.strokeEntryYawL, tgtYawL) * e;
+        pitchR = MathUtils.lerp(0.34, 0.16, p);
+        pitchL = -0.32 * e;
+      } else {
+        const settle = MathUtils.clamp((u - plantU) / Math.max(0.08, 1 - plantU), 0, 1);
+        rx = tgtRX;
+        rz = tgtRZ;
+        lx = tgtLX;
+        lz = tgtLZ;
+        yawR = tgtYawR;
+        yawL = tgtYawL;
+        pitchR = 0.16 * (1 - settle);
+        pitchL = -0.32;
+      }
+      this.mode = 'lunge_brake';
+    } else {
+      // Mid-court drives: wide athletic planted base biased toward contact side
+      const isBh = id === 'bh_drive';
+      const plantU = Math.max(ctx.prepU + 0.04, ctx.impactU - 0.04);
+      const sideBias = ctx.contactWorldPos
+        ? MathUtils.clamp((ctx.contactWorldPos.x - worldPos.x) * f * 0.25, -0.14, 0.14)
+        : isBh
+          ? -0.12
+          : 0.12;
+      const tgtLX = this.strokeBasePos.x + (-0.23 + sideBias) * f;
+      const tgtLZ = this.strokeBasePos.z + (isBh ? -0.06 : 0.08) * f;
+      const tgtRX = this.strokeBasePos.x + (0.23 + sideBias) * f;
+      const tgtRZ = this.strokeBasePos.z + (isBh ? 0.08 : -0.06) * f;
+      const tgtYawL = baseYaw + (isBh ? 0.26 : 0.08);
+      const tgtYawR = baseYaw + (isBh ? 0.08 : -0.26);
+
+      const p = MathUtils.clamp((u - ctx.prepU) / Math.max(0.06, plantU - ctx.prepU), 0, 1);
+      const e = p * p * (3 - 2 * p);
+      lx = MathUtils.lerp(this.strokeEntryL.x, tgtLX, e);
+      lz = MathUtils.lerp(this.strokeEntryL.z, tgtLZ, e);
+      rx = MathUtils.lerp(this.strokeEntryR.x, tgtRX, e);
+      rz = MathUtils.lerp(this.strokeEntryR.z, tgtRZ, e);
+      yawL = this.strokeEntryYawL + shortestAngleDiff(this.strokeEntryYawL, tgtYawL) * e;
+      yawR = this.strokeEntryYawR + shortestAngleDiff(this.strokeEntryYawR, tgtYawR) * e;
+      this.mode = isBh ? 'chasse_left' : 'chasse_right';
+    }
+
+    // Clamp horizontally only if player actively runs > 0.50m away from locked feet during late follow-through
+    const clampFromHips = (x: number, z: number): [number, number] => {
+      const dx = x - worldPos.x;
+      const dz = z - worldPos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.50) {
+        const s = 0.50 / dist;
+        return [worldPos.x + dx * s, worldPos.z + dz * s];
+      }
+      return [x, z];
+    };
+    [lx, lz] = clampFromHips(lx, lz);
+    [rx, rz] = clampFromHips(rx, rz);
+
+    // Sync FootState seamlessly so locomotion resumes directly from exact planted world positions
+    this.leftFoot.plantedPos.set(lx, 0, lz);
+    this.leftFoot.startPos.set(lx, 0, lz);
+    this.leftFoot.targetPos.set(lx, 0, lz);
+    this.leftFoot.yaw = yawL;
+    this.leftFoot.startYaw = yawL;
+    this.leftFoot.targetYaw = yawL;
+    this.leftFoot.pitch = pitchL;
+    this.leftFoot.stepU = 1;
+    this.leftFoot.wasInStance = true;
+    this._outL.set(lx, ly, lz);
+
+    this.rightFoot.plantedPos.set(rx, 0, rz);
+    this.rightFoot.startPos.set(rx, 0, rz);
+    this.rightFoot.targetPos.set(rx, 0, rz);
+    this.rightFoot.yaw = yawR;
+    this.rightFoot.startYaw = yawR;
+    this.rightFoot.targetYaw = yawR;
+    this.rightFoot.pitch = pitchR;
+    this.rightFoot.stepU = 1;
+    this.rightFoot.wasInStance = true;
+    this._outR.set(rx, ry, rz);
+
+    this.lastLocomotionGroup = 'idle';
+    this.gaitPhase = 0;
+
+    return {
+      pose: READY_POSE,
+      legIK: {
+        weight: 1,
+        left: {
+          worldPos: this._outL.clone(),
+          footYaw: yawL,
+          footPitch: pitchL,
+          kneeOutBias: NATURAL_KNEE_OUT_BIAS,
+        },
+        right: {
+          worldPos: this._outR.clone(),
+          footYaw: yawR,
+          footPitch: pitchR,
+          kneeOutBias: NATURAL_KNEE_OUT_BIAS,
+        },
+      },
+    };
   }
 
   /** Deterministic grounded IK preview sampler for Pose Lab inspection */

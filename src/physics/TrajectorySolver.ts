@@ -6,6 +6,7 @@ import {
   type TimingQuality,
   getNetHeightAtX,
 } from '../config/constants.ts';
+import type { ContactZone } from './RacketContact.ts';
 import { rk4Step } from './ShuttlePhysics.ts';
 
 interface RolloutResult {
@@ -34,6 +35,12 @@ export interface ShotRealismContext {
   isSuperSmash?: boolean;
   /** Signed timing error in seconds (>0 early, 0 = dead-center sweet spot, <0 late) */
   timingOffsetSec?: number;
+  /** Physical 3D stringbed contact zone (sweet / off_center / frame) */
+  contactZone?: ContactZone;
+  /** Normalized horizontal stringbed contact coordinate (-1..+1) */
+  contactU?: number;
+  /** Normalized vertical stringbed contact coordinate (-1..+1) */
+  contactV?: number;
   /** Deterministic noise in [-1, 1] for tests; falls back to Math.random() * 2 - 1 */
   rngElev?: number;
   rngYaw?: number;
@@ -303,7 +310,15 @@ export function solveShotVelocity(
   let errorReason: string | undefined = undefined;
   const isCleanDeterministicPerfect = (quality === 'perfect' && !realism) || isSuperSmash;
 
-  if (!isCleanDeterministicPerfect && (stress > 0.08 || (realism?.isBackhandOverhead && (shotType === 'clear' || shotType === 'lift')))) {
+  const hasContactPenalty =
+    !isSuperSmash && (realism?.contactZone === 'frame' || realism?.contactZone === 'off_center');
+
+  if (
+    !isCleanDeterministicPerfect &&
+    (stress > 0.08 ||
+      hasContactPenalty ||
+      (realism?.isBackhandOverhead && (shotType === 'clear' || shotType === 'lift')))
+  ) {
     const rE = realism?.rngElev ?? (Math.random() * 2 - 1);
     const rY = realism?.rngYaw ?? (Math.random() * 2 - 1);
     const rS = realism?.rngSpeed ?? (Math.random() * 2 - 1);
@@ -395,6 +410,25 @@ export function solveShotVelocity(
         dElevDeg = rE * (2.0 * stress);
         dYawDeg = rY * (2.8 * stress);
         errorReason = incomingPressure > 0.5 ? '高速來球壓迫 · 控球偏散' : '跑動擊球 · 穩定度下降';
+      }
+    }
+
+    // Physical stringbed / carbon-rim contact deflection (frame shank & off-center torque)
+    if (realism?.contactZone === 'frame') {
+      const uSign = (realism.contactU ?? 0) >= 0 ? 1 : -1;
+      const uMag = Math.min(1.1, Math.abs(realism.contactU ?? 0.9));
+      const vVal = MathUtils.clamp(realism.contactV ?? 0, -1.1, 1.1);
+      speedMul *= MathUtils.clamp(0.62 - 0.08 * Math.abs(rS), 0.48, 0.70);
+      dYawDeg += uSign * (13.5 + 7.5 * uMag + rY * 4.5);
+      dElevDeg += vVal * 13.0 + rE * 7.5;
+      errorReason = '拍框擦框 · 球路失控側偏';
+    } else if (realism?.contactZone === 'off_center') {
+      const rhoEst = Math.min(0.95, Math.hypot(realism.contactU ?? 0.6, realism.contactV ?? 0));
+      speedMul *= 1 - 0.095 * rhoEst;
+      dYawDeg += (realism.contactU ?? 0) * 3.8;
+      dElevDeg += (realism.contactV ?? 0) * 2.2;
+      if (!errorReason) {
+        errorReason = '拍面偏心 · 球質微減';
       }
     }
 

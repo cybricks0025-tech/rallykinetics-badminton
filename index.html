@@ -10,8 +10,10 @@
   <body>
     <div id="app"></div>
     <div id="hud" class="hud-root">
-      <!-- Top-Left BWF Broadcast Scoreboard (shown in 21-point Match Mode) -->
-      <section id="bwf-scoreboard" class="bwf-bug">
+      <!-- Top-Left Stack: BWF Broadcast Scoreboard, Optional Lab Telemetry & Mini Stringbed Contact Radar -->
+      <div class="hud-left-stack">
+        <!-- Top-Left BWF Broadcast Scoreboard (shown in 21-point Match Mode) -->
+        <section id="bwf-scoreboard" class="bwf-bug">
         <div class="bwf-head">
           <div class="bwf-head-left">
             <span class="bwf-brand-bar"></span>
@@ -82,6 +84,29 @@
         </div>
       </section>
 
+        <!-- Compact Mini Stringbed Contact Radar (synced with Sweet-Spot toggle B) -->
+        <section id="contact-radar" class="contact-radar" aria-label="拍面擊球點雷達">
+          <svg class="radar-svg" width="34" height="44" viewBox="-18 -23 36 46" aria-hidden="true">
+            <ellipse cx="0" cy="0" rx="14.2" ry="19.0" fill="rgba(15,23,42,0.72)" stroke="#475569" stroke-width="2.1" />
+            <line x1="-13.6" y1="0" x2="13.6" y2="0" stroke="rgba(148,163,184,0.28)" stroke-width="0.7" />
+            <line x1="-11.8" y1="-9" x2="11.8" y2="-9" stroke="rgba(148,163,184,0.22)" stroke-width="0.6" />
+            <line x1="-11.8" y1="9" x2="11.8" y2="9" stroke="rgba(148,163,184,0.22)" stroke-width="0.6" />
+            <line x1="0" y1="-18.4" x2="0" y2="18.4" stroke="rgba(148,163,184,0.28)" stroke-width="0.7" />
+            <line x1="-6.8" y1="-16.5" x2="-6.8" y2="16.5" stroke="rgba(148,163,184,0.20)" stroke-width="0.6" />
+            <line x1="6.8" y1="-16.5" x2="6.8" y2="16.5" stroke="rgba(148,163,184,0.20)" stroke-width="0.6" />
+            <ellipse cx="0" cy="0" rx="6.7" ry="9.1" fill="none" stroke="rgba(52,211,153,0.45)" stroke-width="0.9" stroke-dasharray="2.1 1.6" />
+            <circle id="radar-dot" cx="0" cy="0" r="3.4" class="radar-dot hidden" />
+          </svg>
+          <div class="radar-info">
+            <div class="radar-title-row">
+              <span id="radar-zone" class="radar-zone">拍面雷達</span>
+              <span id="radar-badge" class="radar-badge hidden">甜區</span>
+            </div>
+            <div id="radar-metrics" class="radar-metrics mono">等待擊球 · -- m/s</div>
+          </div>
+        </section>
+      </div>
+
       <!-- Top-Right Clean Broadcast Toolbar + Collapsible Lab/Drill Drawer -->
       <section class="panel panel-tr">
         <div class="btn-row primary-toolbar">
@@ -90,6 +115,7 @@
           <button id="btn-audio" class="highlight" title="快捷鍵 M">開啟音效 🔇 (M)</button>
           <input id="slider-volume" type="range" min="0" max="100" value="85" class="vol-slider" title="音量" />
           <button id="btn-touch-mode" title="切換手機橫向虛擬搖桿操作模式">觸控搖桿</button>
+          <button id="btn-auto-demo" title="切換 AI 自動示範對打 (快捷鍵 U)">AI 示範 (U)</button>
           <button id="btn-replay" title="快捷鍵 C">回放 (C)</button>
           <button id="btn-feed" title="快捷鍵 R">重發 (R)</button>
           <button id="btn-tools-toggle" title="展開多球訓練與動作檢視工具">訓練 / 工具 ▾</button>
@@ -110,6 +136,7 @@
             <button id="btn-grip" title="快捷鍵 G">握拍預覽 (G)</button>
             <button id="btn-helpers" class="active" title="快捷鍵 H">落點輔助 (H)</button>
             <button id="btn-sweetspot" class="active" title="切換完美擊球甜蜜點系統與超級殺球 (快捷鍵 B)">甜蜜點：開 (B)</button>
+            <button id="btn-dynamic-cam" class="active" title="切換 BWF 轉播鏡頭動態跟隨">動態鏡頭：開</button>
             <button id="btn-poselab" title="打開動作檢視室">動作檢視</button>
             <button id="btn-mocap" title="匯入 3D 角色 (.glb) 與影片動捕動畫">模型 / 動捕</button>
           </div>
@@ -286,9 +313,36 @@
         特寫暫停中 · 可拖曳滑鼠旋轉 / 滾輪縮放
       </div>
 
-      <!-- Broadcast Replay Overlay Badge -->
+      <!-- Subtle AI Auto-Demo Status Pill -->
+      <div id="hud-demo-pill" class="demo-pill hidden">
+        <span>AI 自動示範中 · 按 U 切換</span>
+        <button id="btn-demo-takeover" type="button" class="demo-pill-btn">接手對打</button>
+      </div>
+
+      <!-- 360° Free-Orbit Slow-Mo Frame-Stepping Replay Deck -->
+      <section id="replay-deck" class="replay-deck hidden" aria-label="360度慢動作回放控制列">
+        <div class="replay-head">
+          <div class="replay-head-left">
+            <span class="replay-dot"></span>
+            <span class="replay-title">360° 慢動作回放</span>
+            <span class="replay-hint">拖曳旋轉 / 滾輪縮放</span>
+          </div>
+          <span id="replay-time" class="replay-time mono">0.00 / 0.00 s</span>
+        </div>
+        <input id="replay-seek" type="range" min="0" max="100" step="1" value="0" class="replay-seek" aria-label="回放時間軸" />
+        <div class="replay-controls">
+          <button id="btn-replay-play" type="button">暫停</button>
+          <button id="btn-replay-prev" type="button">−1 格</button>
+          <button id="btn-replay-next" type="button">+1 格</button>
+          <button id="btn-replay-speed" type="button">0.25×</button>
+          <button id="btn-replay-focus" type="button">焦點：我方</button>
+          <button id="btn-replay-exit" type="button" class="highlight">返回對打 (C)</button>
+        </div>
+      </section>
+
+      <!-- Broadcast Replay Overlay Badge (legacy hidden anchor) -->
       <div id="hud-replay-badge" class="replay-badge hidden">
-        REPLAY · 0.45x (按 C / Esc 結束)
+        REPLAY · 0.25x (按 C / Esc 結束)
       </div>
 
       <!-- Mobile Landscape Virtual Joystick & Thumb-Arc Controls -->

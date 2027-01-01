@@ -4,9 +4,11 @@ import {
   MeshBasicMaterial,
   PlaneGeometry,
   type Group,
+  type Quaternion,
   type Scene,
   type Vector3,
 } from 'three';
+import type { ArmIKTarget } from './ArmIKSolver.ts';
 import type { GripVisualState } from './GripSystem.ts';
 import type { SkeletonPose } from './HumanoidRig.ts';
 import type { FootIKTarget } from './LegIKSolver.ts';
@@ -51,7 +53,13 @@ export interface LocomotionMocapBinding {
 
 export interface ICharacterRig {
   readonly root: Group;
-  applyPose(pose: SkeletonPose, grip: GripVisualState, dt?: number, legIK?: LegIKFrame): void;
+  applyPose(
+    pose: SkeletonPose,
+    grip: GripVisualState,
+    dt?: number,
+    legIK?: LegIKFrame,
+    armIK?: ArmIKTarget
+  ): void;
   updateLocomotion?(
     mode: string,
     dt: number,
@@ -62,6 +70,7 @@ export interface ICharacterRig {
   ): boolean;
   resetLocomotionBlend?(): void;
   getRacketHeadWorldPosition(): Vector3;
+  getRacketHeadWorldTransform(outPos: Vector3, outQuat: Quaternion): void;
   getRacketHandWorldPosition(): Vector3;
   getLeftHandWorldPosition(): Vector3;
   getRightShoulderWorldPosition(): Vector3;

@@ -18,6 +18,9 @@ export interface InputFrame {
   toggleSweetSpotPressed: boolean;
   resetFeedPressed: boolean;
   toggleReplayPressed: boolean;
+  toggleAutoDemoPressed: boolean;
+  arrowLeftPressed: boolean;
+  arrowRightPressed: boolean;
   toggleMutePressed: boolean;
   escapePressed: boolean;
   drillSelect: DrillMode | null;
@@ -61,6 +64,9 @@ export class InputManager {
   private toggleSweetSpotQueued = false;
   private resetFeedQueued = false;
   private toggleReplayQueued = false;
+  private toggleAutoDemoQueued = false;
+  private arrowLeftQueued = false;
+  private arrowRightQueued = false;
   private toggleMuteQueued = false;
   private escapeQueued = false;
   private drillSelectQueued: DrillMode | null = null;
@@ -176,8 +182,8 @@ export class InputManager {
 
   private handlePointerDown = (e: PointerEvent): void => {
     if (this.touchModeEnabled) return;
-    // Ignore UI button/panel/touch-control interactions
-    if ((e.target as HTMLElement)?.closest('button, input, select, label, .touch-controls, .panel')) return;
+    // Ignore UI button/panel/touch-control/replay-deck interactions
+    if ((e.target as HTMLElement)?.closest('button, input, select, label, .touch-controls, .panel, .replay-deck')) return;
     if (e.button === 0) {
       this.queueShot('clear_lift');
     } else if (e.button === 2) {
@@ -216,6 +222,8 @@ export class InputManager {
         this.resetFeedQueued = true;
       } else if (code === 'KeyC') {
         this.toggleReplayQueued = true;
+      } else if (code === 'KeyU') {
+        this.toggleAutoDemoQueued = true;
       } else if (code === 'KeyM') {
         this.toggleMuteQueued = true;
       } else if (code === 'Escape') {
@@ -231,6 +239,11 @@ export class InputManager {
       } else if (code === 'Digit5') {
         this.drillSelectQueued = 'ai';
       }
+    }
+    if (code === 'ArrowLeft') {
+      this.arrowLeftQueued = true;
+    } else if (code === 'ArrowRight') {
+      this.arrowRightQueued = true;
     }
     this.keys.add(code);
   };
@@ -346,6 +359,9 @@ export class InputManager {
       toggleSweetSpotPressed: this.toggleSweetSpotQueued,
       resetFeedPressed: this.resetFeedQueued,
       toggleReplayPressed: this.toggleReplayQueued,
+      toggleAutoDemoPressed: this.toggleAutoDemoQueued,
+      arrowLeftPressed: this.arrowLeftQueued,
+      arrowRightPressed: this.arrowRightQueued,
       toggleMutePressed: this.toggleMuteQueued,
       escapePressed: this.escapeQueued,
       drillSelect: this.drillSelectQueued,
@@ -363,6 +379,9 @@ export class InputManager {
     this.toggleSweetSpotQueued = false;
     this.resetFeedQueued = false;
     this.toggleReplayQueued = false;
+    this.toggleAutoDemoQueued = false;
+    this.arrowLeftQueued = false;
+    this.arrowRightQueued = false;
     this.toggleMuteQueued = false;
     this.escapeQueued = false;
     this.drillSelectQueued = null;

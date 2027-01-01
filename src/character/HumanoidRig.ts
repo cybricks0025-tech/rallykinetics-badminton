@@ -15,8 +15,13 @@ import {
   TorusGeometry,
   Vector3,
 } from 'three';
+import {
+  solveTwoBoneArmIK,
+  type ArmIKDimensions,
+  type ArmIKTarget,
+} from './ArmIKSolver.ts';
 import { type GripVisualState } from './GripSystem.ts';
-import { LEG_IK, solveTwoBoneLegIK } from './LegIKSolver.ts';
+import { computeClampedHipDrop, LEG_IK, solveTwoBoneLegIK } from './LegIKSolver.ts';
 import { buildDetailedRacket, type RacketAssembly } from './RacketBuilder.ts';
 import { type ICharacterRig, type LegIKFrame } from './RigAdapter.ts';
 
@@ -141,11 +146,19 @@ export class HumanoidRig implements ICharacterRig {
 
   private readonly scene: Scene;
   private readonly standingHipY = 0.94;
+  private readonly armDims: ArmIKDimensions = { upperArmLen: 0.30, forearmLen: 0.265 };
   private readonly _worldPos = new Vector3();
   private readonly _hipsWorldQuat = new Quaternion();
   private readonly _rHipSocketWorld = new Vector3();
   private readonly _lHipSocketWorld = new Vector3();
   private readonly _soleCorner = new Vector3();
+  private readonly _armShoulderWorld = new Vector3();
+  private readonly _armHandWorld = new Vector3();
+  private readonly _armHeadWorld = new Vector3();
+  private readonly _qRootInv = new Quaternion();
+  private readonly _qParentWorld = new Quaternion();
+  private readonly _qHandChar = new Quaternion();
+  private readonly _qTargetLocal = new Quaternion();
   private readonly _unusedMat = new Matrix4();
 
   constructor(scene: Scene, isOpponent = false) {
@@ -519,7 +532,13 @@ export class HumanoidRig implements ICharacterRig {
     toe.add(foreGumSole);
   }
 
-  public applyPose(pose: SkeletonPose, grip: GripVisualState, _dt?: number, legIK?: LegIKFrame): void {
+  public applyPose(
+    pose: SkeletonPose,
+    grip: GripVisualState,
+    _dt?: number,
+    legIK?: LegIKFrame,
+    armIK?: ArmIKTarget
+  ): void {
     this.hips.position.set(pose.hipOffsetX, this.standingHipY + pose.hipOffsetY, pose.hipOffsetZ);
     this.hips.rotation.set(pose.hipsRot[0], pose.hipsRot[1], pose.hipsRot[2]);
     this.spine.rotation.set(pose.spineRot[0], pose.spineRot[1], pose.spineRot[2]);
@@ -561,10 +580,22 @@ export class HumanoidRig implements ICharacterRig {
       this._rHipSocketWorld.set(LEG_IK.HIP_SOCKET_X, LEG_IK.HIP_SOCKET_Y, 0).applyMatrix4(this.hips.matrixWorld);
       this._lHipSocketWorld.set(-LEG_IK.HIP_SOCKET_X, LEG_IK.HIP_SOCKET_Y, 0).applyMatrix4(this.hips.matrixWorld);
 
+      const w = Math.min(1, Math.max(0, legIK.weight));
+      const hipDrop = computeClampedHipDrop(
+        this._rHipSocketWorld,
+        this._lHipSocketWorld,
+        legIK.left,
+        legIK.right
+      );
+      if (hipDrop > 1e-4) {
+        this.hips.position.y -= hipDrop * w;
+        this.hips.updateMatrixWorld(true);
+        this._rHipSocketWorld.set(LEG_IK.HIP_SOCKET_X, LEG_IK.HIP_SOCKET_Y, 0).applyMatrix4(this.hips.matrixWorld);
+        this._lHipSocketWorld.set(-LEG_IK.HIP_SOCKET_X, LEG_IK.HIP_SOCKET_Y, 0).applyMatrix4(this.hips.matrixWorld);
+      }
+
       const rSol = solveTwoBoneLegIK(this._rHipSocketWorld, this._hipsWorldQuat, legIK.right, true);
       const lSol = solveTwoBoneLegIK(this._lHipSocketWorld, this._hipsWorldQuat, legIK.left, false);
-
-      const w = Math.min(1, Math.max(0, legIK.weight));
       if (w >= 0.99) {
         this.rHip.quaternion.copy(rSol.hipQuat);
         this.rKnee.rotation.set(-rSol.kneeFlex, 0, 0);
@@ -640,11 +671,53 @@ export class HumanoidRig implements ICharacterRig {
     this.indexBase.rotation.set(0, 0, -grip.indexCurl * 0.62);
     this.indexTip.rotation.set(0, 0, -grip.indexCurl * 0.58);
     this.lowerFingers.rotation.set(0, 0, -grip.lowerFingersCurl * 0.85);
+
+    // Analytical 2-Bone Right-Arm IK (places racket sweet spot on live contact point cleanly)
+    if (armIK && armIK.weight > 0.01) {
+      const w = MathUtils.clamp(armIK.weight, 0, 1);
+      this.root.updateMatrixWorld(true);
+      this.rShoulder.getWorldPosition(this._armShoulderWorld);
+      this.rWrist.getWorldPosition(this._armHandWorld);
+      this.racket.headPoint.getWorldPosition(this._armHeadWorld);
+      this._qRootInv.copy(this.root.quaternion).invert();
+      this.rWrist.getWorldQuaternion(this._qParentWorld);
+      this._qHandChar.copy(this._qRootInv).multiply(this._qParentWorld);
+
+      const sol = solveTwoBoneArmIK(
+        this._armShoulderWorld,
+        this._armHandWorld,
+        this._armHeadWorld,
+        this.root.quaternion,
+        this._qHandChar,
+        armIK,
+        this.armDims,
+        pose.rForearmTwist
+      );
+
+      this.rClavicle.getWorldQuaternion(this._qParentWorld);
+      this._qTargetLocal.copy(this._qRootInv).multiply(this._qParentWorld).invert().multiply(sol.upperArmCharQuat);
+      this.rShoulder.quaternion.slerp(this._qTargetLocal, w);
+
+      this.rElbow.rotation.x = MathUtils.lerp(this.rElbow.rotation.x, sol.elbowFlex, w);
+      const targetTwist = armIK.forearmTwist ?? pose.rForearmTwist;
+      this.rForearmTwist.rotation.y = MathUtils.lerp(this.rForearmTwist.rotation.y, targetTwist, w);
+
+      this.rShoulder.updateMatrixWorld(true);
+      this.rForearmTwist.getWorldQuaternion(this._qParentWorld);
+      this._qTargetLocal.copy(this._qRootInv).multiply(this._qParentWorld).invert().multiply(sol.handCharQuat);
+      this.rWrist.quaternion.slerp(this._qTargetLocal, w);
+      this.rWrist.updateMatrixWorld(true);
+    }
   }
 
   public getRacketHeadWorldPosition(): Vector3 {
     this.racket.headPoint.getWorldPosition(this._worldPos);
     return this._worldPos.clone();
+  }
+
+  public getRacketHeadWorldTransform(outPos: Vector3, outQuat: Quaternion): void {
+    this.racket.headPoint.getWorldPosition(outPos);
+    this.racket.headPoint.getWorldQuaternion(outQuat);
   }
 
   public getRacketHandWorldPosition(): Vector3 {

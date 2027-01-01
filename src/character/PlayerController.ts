@@ -1,4 +1,4 @@
-import { MathUtils, Scene, Vector3 } from 'three';
+import { MathUtils, Quaternion, Scene, Vector3 } from 'three';
 import {
   COURT,
   PLAYER,
@@ -7,9 +7,19 @@ import {
   TIMING_LABELS,
   type TimingQuality,
 } from '../config/constants.ts';
+import {
+  evaluateClosestRacketContact,
+  sweepRacketContact,
+  type RacketContactInfo,
+} from '../physics/RacketContact.ts';
 import { ShuttlePhysics } from '../physics/ShuttlePhysics.ts';
 import { type ShotRealismContext, solveShotVelocity } from '../physics/TrajectorySolver.ts';
-import { FootworkController, type FootworkPreviewKind } from './FootworkSystem.ts';
+import { classifyArmCategory, type ArmIKTarget } from './ArmIKSolver.ts';
+import {
+  FootworkController,
+  type FootworkPreviewKind,
+  type StrokeFootworkContext,
+} from './FootworkSystem.ts';
 import { DynamicPostureLayer } from './DynamicPosture.ts';
 import { GlbHumanoidRig } from './GlbHumanoidRig.ts';
 import { GripController, type GripInfo, type GripType } from './GripSystem.ts';
@@ -67,6 +77,7 @@ export interface PlayerShotResult {
   launchVel: Vector3;
   isJump: boolean;
   isSuperSmash: boolean;
+  contactInfo?: RacketContactInfo;
 }
 
 export class PlayerController {
@@ -123,6 +134,20 @@ export class PlayerController {
   // Post-impact damped wrist/racket recoil spring
   private recoilAngle = 0;
   private recoilVel = 0;
+
+  // Context-driven continuous body modulation (low lunge, wide stretch, arrival urgency)
+  private ctxLowDepth = 0;
+  private ctxWideStretch = 0;
+  private ctxUrgency = 0;
+
+  // Swept 3D racket-plane contact tracking
+  private readonly prevHeadPos = new Vector3();
+  private readonly prevHeadQuat = new Quaternion();
+  private readonly currHeadPos = new Vector3();
+  private readonly currHeadQuat = new Quaternion();
+  private readonly prevShuttlePos = new Vector3();
+  private hasPrevHead = false;
+  private hasPrevShuttle = false;
 
   private squeakCooldown = 0;
   private currentPrepPose: SkeletonPose | null = null;
@@ -322,6 +347,7 @@ export class PlayerController {
     vel: Vector3;
     mode: string;
     isStroking: boolean;
+    legIK: LegIKFrame | undefined;
   } {
     return {
       pos: this.position,
@@ -330,6 +356,7 @@ export class PlayerController {
       vel: this.velocity,
       mode: this.footwork.mode,
       isStroking: Boolean(this.activeStroke),
+      legIK: this.lastLegIK,
     };
   }
 
@@ -341,7 +368,8 @@ export class PlayerController {
     replayDt = 0.016,
     mode = 'idle',
     vel?: Vector3,
-    isStroking = false
+    isStroking = false,
+    legIK?: LegIKFrame
   ): void {
     this.rig.root.position.copy(pos);
     this.grip.setTargetGrip(gripType);
@@ -349,7 +377,7 @@ export class PlayerController {
     const vx = vel ? vel.x : 0;
     const vz = vel ? vel.z : 0;
     this.rig.updateLocomotion?.(mode, replayDt, isStroking, vx, vz, Math.hypot(vx, vz));
-    this.rig.applyPose(pose, gripState, replayDt, undefined);
+    this.rig.applyPose(pose, gripState, replayDt, legIK);
     this.contactShadow.update(pos.x, pos.z, pose.hipOffsetY, true);
   }
 
@@ -521,6 +549,11 @@ export class PlayerController {
     this.diveSlideVel.set(0, 0, 0);
     this.recoveryTimer = 0;
     this.legIkBlend = 1.0;
+    this.ctxLowDepth = 0;
+    this.ctxWideStretch = 0;
+    this.ctxUrgency = 0;
+    this.hasPrevHead = false;
+    this.hasPrevShuttle = false;
     this.lastFootworkMode = 'idle';
     this.footwork.reset(this.position);
     this.posture.reset();
@@ -640,6 +673,11 @@ export class PlayerController {
     this.diveSlideVel.set(0, 0, 0);
     this.recoveryTimer = 0;
     this.legIkBlend = 1.0;
+    this.ctxLowDepth = 0;
+    this.ctxWideStretch = 0;
+    this.ctxUrgency = 0;
+    this.hasPrevHead = false;
+    this.hasPrevShuttle = false;
     this.lastFootworkMode = 'idle';
     this.footwork.reset(this.position);
     this.posture.reset();
@@ -876,15 +914,15 @@ export class PlayerController {
     this.activeStroke = spec;
     this.isDiving = false;
 
-    // Exact Stroke-Offset Root Alignment (tightened natural adjustment step <= 0.42m!)
+    // Exact Stroke-Offset Root Alignment (compact grounded adjustment step <= 0.34m!)
     const off = STROKE_IMPACT_OFFSETS[strokeId];
     const pocketX = bestPoint.x - off.x;
     const pocketZ = bestPoint.z - off.z;
     let gx = pocketX - this.position.x;
     let gz = pocketZ - this.position.z;
     const gLen = Math.hypot(gx, gz);
-    if (gLen > 0.42) {
-      const s = 0.42 / gLen;
+    if (gLen > 0.34) {
+      const s = 0.34 / gLen;
       gx *= s;
       gz *= s;
     }
@@ -941,8 +979,8 @@ export class PlayerController {
         let egx = exPocketX - this.position.x;
         let egz = exPocketZ - this.position.z;
         const egLen = Math.hypot(egx, egz);
-        if (egLen > 0.42) {
-          const s = 0.42 / egLen;
+        if (egLen > 0.34) {
+          const s = 0.34 / egLen;
           egx *= s;
           egz *= s;
         }
@@ -1081,15 +1119,20 @@ export class PlayerController {
       this.position.z = MathUtils.clamp(this.position.z + this.diveSlideVel.z * dt, PLAYER.BOUNDS_Z_MIN, PLAYER.BOUNDS_Z_MAX);
       this.velocity.copy(this.diveSlideVel);
     } else if (this.guideActive && this.activeStroke && this.impactPending) {
-      const gx = this.guideTarget.x - this.position.x;
-      const gz = this.guideTarget.z - this.position.z;
-      const gDist = Math.hypot(gx, gz);
-      if (gDist < 0.04) {
+      const impactTarget = this.activeMocapImpactU ?? this.activeStroke.impactU;
+      if (this.strokeU >= impactTarget - 0.04) {
         this.guideActive = false;
       } else {
-        const step = Math.min(gDist, 5.4 * dt);
-        this.position.x = MathUtils.clamp(this.position.x + (gx / gDist) * step, -PLAYER.BOUNDS_X, PLAYER.BOUNDS_X);
-        this.position.z = MathUtils.clamp(this.position.z + (gz / gDist) * step, PLAYER.BOUNDS_Z_MIN, PLAYER.BOUNDS_Z_MAX);
+        const gx = this.guideTarget.x - this.position.x;
+        const gz = this.guideTarget.z - this.position.z;
+        const gDist = Math.hypot(gx, gz);
+        if (gDist < 0.04) {
+          this.guideActive = false;
+        } else {
+          const step = Math.min(gDist, 5.4 * dt);
+          this.position.x = MathUtils.clamp(this.position.x + (gx / gDist) * step, -PLAYER.BOUNDS_X, PLAYER.BOUNDS_X);
+          this.position.z = MathUtils.clamp(this.position.z + (gz / gDist) * step, PLAYER.BOUNDS_Z_MIN, PLAYER.BOUNDS_Z_MAX);
+        }
       }
     } else {
       const minX = this.serveBounds ? this.serveBounds.minX : -PLAYER.BOUNDS_X;
@@ -1148,6 +1191,22 @@ export class PlayerController {
       this.prepBlend = Math.max(0, this.prepBlend - dt * 4.5);
     }
 
+    // Build stroke footwork context so grounded strokes stay world-locked with real scissor-kick & lunge plants
+    const strokeIsAirborne = Boolean(
+      this.activeStroke && (this.isDiving || this.activeStroke.id === 'fh_jump_smash')
+    );
+    const strokeFootworkCtx: StrokeFootworkContext | undefined =
+      this.activeStroke && !this.activeVideoClip
+        ? {
+            strokeId: this.activeStroke.id,
+            strokeU: this.strokeU,
+            impactU: this.activeMocapImpactU ?? this.activeStroke.impactU,
+            prepU: this.activeStroke.prepU,
+            contactWorldPos: this.hasPlannedImpact ? this.plannedImpactTarget : null,
+            isAirborne: strokeIsAirborne,
+          }
+        : undefined;
+
     // Compute authentic world-space foot-locking IK badminton footwork!
     const fwOut = this.footwork.update(
       dt,
@@ -1155,7 +1214,8 @@ export class PlayerController {
       this.velocity.x,
       this.velocity.z,
       inputLen > 0.08,
-      1
+      1,
+      strokeFootworkCtx
     );
     const locoPose: SkeletonPose = fwOut.pose;
     if (this.footwork.mode !== this.lastFootworkMode) {
@@ -1199,9 +1259,14 @@ export class PlayerController {
         this.legIkBlend = 0;
       } else {
         targetPose = sampleStrokePose(spec, this.strokeU);
-        // Smoothly fade ground foot-lock out during stroke & keep foot targets tracking beneath player
-        this.legIkBlend = Math.max(0, this.legIkBlend - dt / 0.09);
-        this.footwork.syncFeetNear(this.position, 1, dt);
+        const nowAirborne = this.isDiving || spec.id === 'fh_jump_smash';
+        if (nowAirborne) {
+          this.legIkBlend = Math.max(0, this.legIkBlend - dt / 0.09);
+          this.footwork.syncFeetNear(this.position, 1, dt);
+        } else {
+          // Keep feet cleanly world-locked throughout ALL grounded strokes!
+          this.legIkBlend = 1.0;
+        }
       }
     } else if (this.isServeReady) {
       this.serveBlend = Math.min(1, this.serveBlend + dt * 7.5);
@@ -1243,6 +1308,74 @@ export class PlayerController {
       };
     }
 
+    // Context-driven continuous body modulation (low lunge depth, wide reach tilt, arrival urgency)
+    let rawLow = 0;
+    let rawWide = 0;
+    let rawUrg = 0;
+    let sideSign = 1;
+    const isOverheadStroke = Boolean(
+      this.activeStroke &&
+        (this.activeStroke.id === 'fh_clear' ||
+          this.activeStroke.id === 'fh_smash' ||
+          this.activeStroke.id === 'fh_jump_smash' ||
+          this.activeStroke.id === 'fh_drop' ||
+          this.activeStroke.id === 'bh_clear' ||
+          this.activeStroke.id === 'bh_drop')
+    );
+    if (!this.activeVideoClip && !this.isDiving) {
+      let refPos: Vector3 | null = null;
+      if (this.activeStroke && this.hasPlannedImpact) {
+        refPos = this.plannedImpactTarget;
+      } else if (this.prepBlend > 0.1 && shuttle.active && shuttle.lastHitter !== 'player') {
+        refPos = shuttle.position;
+      }
+      if (refPos) {
+        const dxRef = refPos.x - this.position.x;
+        const distXZ = Math.hypot(dxRef, refPos.z - this.position.z);
+        sideSign = dxRef >= 0 ? 1 : -1;
+        rawLow = isOverheadStroke ? 0 : MathUtils.clamp((1.22 - refPos.y) / 0.72, 0, 1);
+        rawWide = MathUtils.clamp((Math.abs(dxRef) - 0.38) / 0.68, 0, 1);
+        rawUrg = MathUtils.clamp(
+          (distXZ - 0.52) / 0.62 + MathUtils.clamp((shuttle.getSpeedKmh() - 160) / 180, 0, 0.5),
+          0,
+          1
+        );
+      }
+    }
+    const ctxLerp = 1 - Math.exp(-Math.max(1e-4, dt) / 0.065);
+    this.ctxLowDepth += (rawLow - this.ctxLowDepth) * ctxLerp;
+    this.ctxWideStretch += (rawWide - this.ctxWideStretch) * ctxLerp;
+    this.ctxUrgency += (rawUrg - this.ctxUrgency) * ctxLerp;
+
+    if (!this.activeVideoClip && !this.isDiving && (this.ctxLowDepth > 0.01 || this.ctxWideStretch > 0.01 || this.ctxUrgency > 0.01)) {
+      const modDrop = isOverheadStroke ? 0 : 0.055 * this.ctxLowDepth + 0.03 * this.ctxUrgency;
+      targetPose = {
+        ...targetPose,
+        hipOffsetY: targetPose.hipOffsetY - modDrop,
+        hipOffsetX: targetPose.hipOffsetX + sideSign * 0.055 * this.ctxWideStretch,
+        spineRot: [
+          targetPose.spineRot[0] - 0.13 * this.ctxLowDepth,
+          targetPose.spineRot[1],
+          targetPose.spineRot[2] - sideSign * 0.10 * this.ctxWideStretch,
+        ],
+        chestRot: [
+          targetPose.chestRot[0],
+          targetPose.chestRot[1],
+          targetPose.chestRot[2] - sideSign * 0.08 * this.ctxWideStretch,
+        ],
+        headRot: [
+          targetPose.headRot[0] + 0.15 * this.ctxLowDepth,
+          targetPose.headRot[1],
+          targetPose.headRot[2],
+        ],
+        lShoulderRot: [
+          targetPose.lShoulderRot[0] - 0.22 * this.ctxLowDepth,
+          targetPose.lShoulderRot[1],
+          targetPose.lShoulderRot[2] - 0.24 * this.ctxLowDepth,
+        ],
+      };
+    }
+
     if (!this.activeVideoClip && !this.isDiving) {
       targetPose = this.posture.apply(targetPose, {
         dt,
@@ -1250,6 +1383,7 @@ export class PlayerController {
         velocity: this.velocity,
         isStroking: Boolean(this.activeStroke),
         shuttlePos: this.isServeReady ? null : shuttle.active ? shuttle.position : null,
+        shuttleVelocity: this.isServeReady ? null : shuttle.active ? shuttle.velocity : null,
         isServeReady: this.isServeReady,
       });
     }
@@ -1258,6 +1392,35 @@ export class PlayerController {
     const omega = this.activeStroke ? 34 : 18;
     this.currentPose = this.inertializer.update(targetPose, dt, omega);
     this.lastLegIK = activeLegIK;
+
+    // Build exact analytical 2-Bone Right-Arm IK target during live strokes
+    let armIK: ArmIKTarget | undefined = undefined;
+    if (this.activeStroke && this.hasPlannedImpact && !this.activeVideoClip && !this.isDiving) {
+      const impactTarget = this.activeMocapImpactU ?? this.activeStroke.impactU;
+      let aimW = 0;
+      if (this.strokeU <= impactTarget) {
+        const span = Math.max(0.04, impactTarget - this.activeStrokeStartU);
+        const t = MathUtils.clamp((this.strokeU - this.activeStrokeStartU) / span, 0, 1);
+        aimW = t * t * (3 - 2 * t);
+      } else {
+        const t = MathUtils.clamp((this.strokeU - impactTarget) / 0.15, 0, 1);
+        aimW = 1 - t * t * (3 - 2 * t);
+      }
+      if (aimW > 0.02) {
+        const liveTarget = this.impactPending && shuttle.active
+          ? this.plannedImpactTarget.clone().lerp(shuttle.position, aimW)
+          : this.plannedImpactTarget.clone();
+        const shotDir = this.pendingAim.clone().sub(liveTarget);
+        if (shotDir.lengthSq() > 1e-4) shotDir.normalize();
+        armIK = {
+          contactWorldPos: liveTarget,
+          weight: aimW,
+          category: classifyArmCategory(this.activeStroke.id),
+          shotDirWorld: shotDir,
+          forearmTwist: this.currentPose.rForearmTwist,
+        };
+      }
+    }
 
     const gripState = this.grip.update(dt, this.currentPose.fingerSqueeze);
     const speed = Math.hypot(this.velocity.x, this.velocity.z);
@@ -1270,86 +1433,82 @@ export class PlayerController {
       this.velocity.z,
       speed
     );
-    this.rig.applyPose(this.currentPose, gripState, dt, activeLegIK);
+    this.rig.applyPose(this.currentPose, gripState, dt, activeLegIK, armIK);
+    this.rig.getRacketHeadWorldTransform(this.currHeadPos, this.currHeadQuat);
 
-    // Live 3D contact-point arm-aim convergence BEFORE impact so racket head truly meets the shuttle!
-    if (this.activeStroke && this.hasPlannedImpact && !this.activeVideoClip && !this.isDiving) {
+    // Swept 3D elliptical stringbed + frame contact detection
+    if (this.activeStroke && this.impactPending) {
       const impactTarget = this.activeMocapImpactU ?? this.activeStroke.impactU;
-      let aimW = 0;
-      if (this.strokeU <= impactTarget) {
-        const span = Math.max(0.04, impactTarget - this.activeStrokeStartU);
-        const t = MathUtils.clamp((this.strokeU - this.activeStrokeStartU) / span, 0, 1);
-        aimW = t * t * (3 - 2 * t);
-      } else {
-        const t = MathUtils.clamp((this.strokeU - impactTarget) / 0.14, 0, 1);
-        aimW = 1 - t * t * (3 - 2 * t);
-      }
-      if (aimW > 0.02) {
-        const liveTarget = this.impactPending && shuttle.active
-          ? this.plannedImpactTarget.clone().lerp(shuttle.position, aimW)
-          : this.plannedImpactTarget.clone();
-        const aimedPose: SkeletonPose = {
-          ...this.currentPose,
-          hipsRot: [...this.currentPose.hipsRot],
-          spineRot: [...this.currentPose.spineRot],
-          chestRot: [...this.currentPose.chestRot],
-          rShoulderRot: [...this.currentPose.rShoulderRot],
-          rWristRot: [...this.currentPose.rWristRot],
-        };
-        for (let iter = 0; iter < 2; iter++) {
-          const headPos = this.rig.getRacketHeadWorldPosition();
-          const err = liveTarget.clone().sub(headPos);
-          const errLen = err.length();
-          if (errLen <= 0.02 || errLen > 1.25) break;
-
-          // True 3D right shoulder pivot from the rig (handles side-on & backhand yaw cleanly)
-          const shoulderWorld = this.rig.getRightShoulderWorldPosition();
-          const rVec = headPos.clone().sub(shoulderWorld);
-          const rLen = Math.max(0.35, rVec.length());
-          const rLenSq = Math.max(0.20, rVec.lengthSq());
-          const deltaOmega = rVec.clone().cross(err).multiplyScalar(1 / rLenSq);
-
-          const scale = aimW * 0.62;
-          const dPitch = MathUtils.clamp(deltaOmega.x * scale, -0.30, 0.30);
-          const dYaw = MathUtils.clamp(deltaOmega.y * scale, -0.24, 0.24);
-          const dRoll = MathUtils.clamp(deltaOmega.z * scale, -0.30, 0.30);
-
-          // Share subtle radial reach correction across elbow flexion
-          const radialErr = err.dot(rVec) / rLen;
-          const dElbow = MathUtils.clamp(-radialErr * 0.45 * aimW, -0.16, 0.16);
-
-          aimedPose.rShoulderRot[0] += dPitch * 0.78;
-          aimedPose.rShoulderRot[1] += dYaw * 0.78;
-          aimedPose.rShoulderRot[2] += dRoll * 0.78;
-          aimedPose.rElbowFlex = MathUtils.clamp(aimedPose.rElbowFlex + dElbow, 0.08, 2.15);
-          aimedPose.rWristRot[0] += MathUtils.clamp(dPitch * 0.26, -0.14, 0.14);
-          aimedPose.rWristRot[2] += MathUtils.clamp(dRoll * 0.26, -0.14, 0.14);
-          aimedPose.spineRot[0] += dPitch * 0.16;
-          aimedPose.spineRot[1] += dYaw * 0.18;
-          aimedPose.chestRot[1] += dYaw * 0.12;
-          aimedPose.hipOffsetY += MathUtils.clamp(err.y * 0.34 * aimW, -0.14, 0.14);
-          aimedPose.hipOffsetX += MathUtils.clamp(err.x * 0.24 * aimW, -0.12, 0.12);
-
-          this.rig.applyPose(aimedPose, gripState, 0, activeLegIK);
+      if (
+        !this.isDiving &&
+        !this.pendingIsSuperSmash &&
+        shuttle.active &&
+        this.hasPrevHead &&
+        this.hasPrevShuttle &&
+        this.strokeU >= impactTarget - 0.09 &&
+        this.strokeU < impactTarget
+      ) {
+        const swept = sweepRacketContact(
+          { center: this.prevHeadPos, quat: this.prevHeadQuat },
+          { center: this.currHeadPos, quat: this.currHeadQuat },
+          this.prevShuttlePos,
+          shuttle.position,
+          dt,
+          -1
+        );
+        if (swept) {
+          this.impactPending = false;
+          this.guideActive = false;
+          this.fireShuttleAtImpact(shuttle, this.activeStroke, swept);
         }
-        this.currentPose = aimedPose;
+      }
+
+      if (this.impactPending && this.strokeU >= impactTarget) {
+        const prevSample = this.hasPrevHead
+          ? { center: this.prevHeadPos, quat: this.prevHeadQuat }
+          : { center: this.currHeadPos, quat: this.currHeadQuat };
+        const prevBall = this.hasPrevShuttle ? this.prevShuttlePos : shuttle.position;
+        const contact = evaluateClosestRacketContact(
+          prevSample,
+          { center: this.currHeadPos, quat: this.currHeadQuat },
+          prevBall,
+          shuttle.position,
+          dt,
+          -1,
+          {
+            timingOffsetSec: this.pendingTimingOffsetSec,
+            quality: this.pendingQuality,
+            reachDistXZ: this.pendingReachDistXZ,
+            incomingSpeedKmh: this.pendingIncomingSpeedKmh,
+            isSuperSmash: this.pendingIsSuperSmash,
+            isBackhandOverhead: this.pendingIsBackhandOverhead,
+            isDiving: this.isDiving,
+          }
+        );
+        this.impactPending = false;
+        this.guideActive = false;
+        this.fireShuttleAtImpact(shuttle, this.activeStroke, contact);
       }
     }
 
-    // Fire shuttle impact AFTER pose + arm-aim update so contactPos === live racketHeadWorldPos!
-    if (this.activeStroke && this.impactPending) {
-      const impactTarget = this.activeMocapImpactU ?? this.activeStroke.impactU;
-      if (this.strokeU >= impactTarget) {
-        this.impactPending = false;
-        this.guideActive = false;
-        this.fireShuttleAtImpact(shuttle, this.activeStroke);
-      }
+    this.prevHeadPos.copy(this.currHeadPos);
+    this.prevHeadQuat.copy(this.currHeadQuat);
+    this.hasPrevHead = true;
+    if (shuttle.active) {
+      this.prevShuttlePos.copy(shuttle.position);
+      this.hasPrevShuttle = true;
+    } else {
+      this.hasPrevShuttle = false;
     }
 
     this.contactShadow.update(this.position.x, this.position.z, this.currentPose.hipOffsetY, true);
   }
 
-  private fireShuttleAtImpact(shuttle: ShuttlePhysics, spec: StrokeSpec): void {
+  private fireShuttleAtImpact(
+    shuttle: ShuttlePhysics,
+    spec: StrokeSpec,
+    contact?: RacketContactInfo
+  ): void {
     // True whiff check: never revive dead shuttles or teleport out-of-range shuttles onto the racket!
     if (!shuttle.active) {
       this.onSwingMiss?.('出拍過慢 · 羽球已落地');
@@ -1384,6 +1543,9 @@ export class PlayerController {
       reachDistXZ: this.pendingReachDistXZ,
       isSuperSmash: this.pendingIsSuperSmash,
       timingOffsetSec: this.pendingTimingOffsetSec,
+      contactZone: contact?.zone,
+      contactU: contact?.u,
+      contactV: contact?.v,
     };
 
     const solved = solveShotVelocity(
@@ -1398,20 +1560,27 @@ export class PlayerController {
     shuttle.launch(contactPos, solved.velocity, 'player', this.pendingShotType);
     this.triggerImpactRecoil(solved.speedKmh);
 
+    const qualityLabel = this.pendingIsSuperSmash
+      ? '甜蜜點完美重扣'
+      : contact?.zone === 'frame'
+        ? '拍框擦框 · 球路失控側偏'
+        : contact?.zone === 'off_center'
+          ? `${TIMING_LABELS[this.pendingQuality]} · 拍面偏心`
+          : `${TIMING_LABELS[this.pendingQuality]} · ${solved.errorReason ?? SHOT_PROFILES[this.pendingShotType].label}`;
+
     this.onShotFired({
       strokeLabel: this.pendingIsSuperSmash ? '超級殺球 SUPER SMASH' : `${spec.label}`,
       shotType: this.pendingShotType,
       gripInfo: this.grip.getInfo(),
       speedKmh: solved.speedKmh,
       quality: this.pendingQuality,
-      qualityLabel: this.pendingIsSuperSmash
-        ? '甜蜜點完美重扣'
-        : `${TIMING_LABELS[this.pendingQuality]} · ${solved.errorReason ?? SHOT_PROFILES[this.pendingShotType].label}`,
+      qualityLabel,
       netClearance: solved.netClearance,
       contactPos: contactPos.clone(),
       launchVel: solved.velocity.clone(),
       isJump: this.pendingIsJump,
       isSuperSmash: this.pendingIsSuperSmash,
+      contactInfo: contact,
     });
     this.pendingIsSuperSmash = false;
 

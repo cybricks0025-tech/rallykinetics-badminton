@@ -15,6 +15,7 @@ import { PlayerController } from './character/PlayerController.ts';
 import { type LocomotionSlot, type RecordedPoseClip } from './character/RigAdapter.ts';
 import { STROKE_LIBRARY, getStrokePhaseLabel, type StrokeId } from './character/StrokeKinematics.ts';
 import { VideoPoseTracker } from './character/VideoPoseTracker.ts';
+import { AutoDemoPilot } from './game/AutoDemoPilot.ts';
 import { HudController, type PoseLabCamPreset, type PoseLabSelection } from './game/HudController.ts';
 import { MatchController } from './game/MatchController.ts';
 import { ReplaySystem } from './game/ReplaySystem.ts';
@@ -50,6 +51,7 @@ const touchControls = new TouchControls({
 });
 const videoTracker = new VideoPoseTracker();
 const replay = new ReplaySystem();
+const autoDemo = new AutoDemoPilot();
 
 let slowMoIdx = 0;
 let isPaused = false;
@@ -90,7 +92,17 @@ const shuttle = new ShuttlePhysics({
 const player = new PlayerController(
   scene,
   (result) => {
-    audio.playHit(result.shotType, result.quality, 1.0, result.speedKmh, result.isSuperSmash);
+    audio.playHit(
+      result.shotType,
+      result.quality,
+      1.0,
+      result.speedKmh,
+      result.isSuperSmash,
+      result.contactInfo?.zone
+    );
+    if (result.contactInfo) {
+      hud.showContactRadar('player', result.contactInfo, result.isSuperSmash);
+    }
     shuttleVisual.triggerImpactBurst(
       result.contactPos,
       result.shotType,
@@ -122,6 +134,12 @@ const player = new PlayerController(
         `超級殺球 · ${Math.round(result.speedKmh)} km/h`,
         `${result.gripInfo.shortLabel} · 甜蜜點完美重扣`,
         'super-smash'
+      );
+    } else if (result.contactInfo?.zone === 'frame') {
+      hud.showToast(
+        `拍框擦框 · ${Math.round(result.speedKmh)} km/h`,
+        '拍框邊緣擊中 · 球路失控側偏',
+        'out'
       );
     } else {
       hud.showToast(
@@ -256,24 +274,60 @@ const handleVolumeChange = (vol01: number) => {
   refreshAudioHud();
 };
 
+const exitReplay = () => {
+  if (!replay.isActive()) return;
+  replay.stop();
+  cameraRig.setReplayOrbitActive(false);
+  player.rig.resetLocomotionBlend?.();
+  match.resetOpponentLocomotionBlend();
+  hud.setReplayActive(false);
+  syncTouchSuppression();
+};
+
 const toggleReplay = () => {
   if (replay.isActive()) {
-    replay.stop();
-    player.rig.resetLocomotionBlend?.();
-    match.resetOpponentLocomotionBlend();
-    hud.setReplayActive(false);
-    syncTouchSuppression();
+    exitReplay();
     return;
   }
   if (replay.start()) {
+    cameraRig.setReplayOrbitActive(true);
     player.rig.resetLocomotionBlend?.();
     match.resetOpponentLocomotionBlend();
     hud.setReplayActive(true);
+    hud.updateReplayDeck(replay.getState());
     syncTouchSuppression();
-    hud.showToast('REPLAY · 精采回放', '場邊低角度 0.45x 慢動作重播中', 'info');
+    hud.showToast('360° 慢動作回放', '拖曳旋轉 / 滾輪縮放 · ←/→ 逐格 · C 返回', 'info');
   } else {
     hud.showToast('尚無回放畫面', '請先在場上移動或對打數秒再按 C', 'tape');
   }
+};
+
+const toggleAutoDemo = () => {
+  const next = !autoDemo.enabled;
+  autoDemo.setEnabled(next);
+  hud.setAutoDemoState(next);
+  if (next && match.mode !== 'ai') {
+    applyMode('ai');
+  }
+  if (next && replay.isActive()) {
+    exitReplay();
+  }
+  hud.showToast(
+    next ? 'AI 自動示範：開啟' : 'AI 自動示範：關閉',
+    next ? '雙邊自動對打中，可切換視角或按 C 進入 360° 回放' : '已切回玩家手動操作',
+    'info'
+  );
+};
+
+const toggleDynamicCam = () => {
+  const next = !cameraRig.isDynamicBwfFollow();
+  cameraRig.setDynamicBwfFollow(next);
+  hud.setDynamicCamState(next);
+  hud.showToast(
+    next ? 'BWF 動態鏡頭：開啟' : 'BWF 動態鏡頭：關閉',
+    next ? '隨選手與球高平滑平移縮放' : '鎖定固定轉播機位',
+    'info'
+  );
 };
 
 // Cached bundled locomotion clips so switching male/female or loading opponent avoids duplicate fetches
@@ -639,17 +693,40 @@ hud = new HudController({
   onExportVideoJson: handleExportVideoJson,
   onImportVideoJson: (file) => void handleImportVideoJson(file),
   onRematch: () => {
-    replay.stop();
-    hud.setReplayActive(false);
+    exitReplay();
     match.resetMatch(shuttle);
   },
   onSwitchToDrills: () => applyMode('clear'),
+  onToggleAutoDemo: toggleAutoDemo,
+  onToggleDynamicCam: toggleDynamicCam,
+  onReplayTogglePlay: () => {
+    replay.togglePause();
+    hud.updateReplayDeck(replay.getState());
+  },
+  onReplayStepFrame: (delta) => {
+    replay.stepFrame(delta);
+    hud.updateReplayDeck(replay.getState());
+  },
+  onReplaySeek: (index) => {
+    replay.seekTo(index);
+    hud.updateReplayDeck(replay.getState());
+  },
+  onReplayCycleSpeed: () => {
+    replay.cycleSpeed();
+    hud.updateReplayDeck(replay.getState());
+  },
+  onReplayCycleFocus: () => {
+    replay.cycleFocus();
+    hud.updateReplayDeck(replay.getState());
+  },
+  onReplayExit: exitReplay,
 });
 
 match = new MatchController(
   scene,
   (title, sub, kind) => hud.showToast(title, sub, kind),
-  (shotType, speedKmh) => audio.playHit(shotType, 'perfect', 0.72, speedKmh),
+  (shotType, speedKmh, contactZone) =>
+    audio.playHit(shotType, 'perfect', 0.72, speedKmh, false, contactZone),
   (targetPos) => player.triggerAutoSplitStep(targetPos.x),
   (snapshot) => {
     hud.updateScoreboard(snapshot, match.mode === 'ai');
@@ -667,7 +744,8 @@ match = new MatchController(
       audio.playPointChime(playerWon);
     }
   },
-  (isServeReady) => player.setServeReady(isServeReady)
+  (isServeReady) => player.setServeReady(isServeReady),
+  (contact) => hud.showContactRadar('ai', contact, false)
 );
 
 hud.setHelpersEnabled(helpersEnabled);
@@ -742,18 +820,20 @@ function animate(now: number): void {
   if (frame.toggleReplayPressed) toggleReplay();
   if (frame.toggleMutePressed) toggleAudio();
   if (frame.escapePressed && replay.isActive()) {
-    replay.stop();
-    player.rig.resetLocomotionBlend?.();
-    match.resetOpponentLocomotionBlend();
-    hud.setReplayActive(false);
+    exitReplay();
   }
 
-  // Highlight Replay Playback Mode (courtside low sweep @ 0.45x slow-mo)
+  // Interactive 360° Free-Orbit Slow-Mo Frame-Stepping Replay Mode
   if (replay.isActive()) {
+    if (frame.lungeDashPressed) replay.togglePause();
+    if (frame.arrowLeftPressed) replay.stepFrame(-1);
+    if (frame.arrowRightPressed) replay.stepFrame(1);
+
     const step = replay.step(realDt);
     if (step) {
       const f = step.frame;
-      const rDt = realDt * 0.45;
+      const rState = replay.getState();
+      const rDt = rState.paused ? 0 : realDt * rState.speed;
       player.applyReplayFrame(
         f.playerPos,
         f.playerPose,
@@ -762,7 +842,8 @@ function animate(now: number): void {
         rDt,
         f.playerMode,
         f.playerVel,
-        f.playerStroking
+        f.playerStroking,
+        f.playerLegIK
       );
       match.applyOpponentReplayFrame(
         f.opponentVisible,
@@ -773,21 +854,17 @@ function animate(now: number): void {
         rDt,
         f.opponentMode,
         f.opponentVel,
-        f.opponentStroking
+        f.opponentStroking,
+        f.opponentLegIK
       );
       shuttleVisual.updateEffects(realDt);
       shuttleVisual.sync(f.shuttlePos, f.shuttleQuat, [], f.shuttleSpeedKmh, f.shuttleActive);
       courtRefs.updateArena(realDt);
       courtRefs.updateLandingMarker(null, 0, true);
       courtRefs.updateAimReticle(null, false);
-      cameraRig.updateReplay(realDt, f.shuttlePos, f.playerPos, step.progress01);
+      cameraRig.updateReplay(realDt, f.shuttlePos, f.playerPos, step.progress01, f.opponentPos, rState.focus);
+      hud.updateReplayDeck(rState);
       renderer.render(scene, cameraRig.camera);
-      if (step.done) {
-        replay.stop();
-        player.rig.resetLocomotionBlend?.();
-        match.resetOpponentLocomotionBlend();
-        hud.setReplayActive(false);
-      }
       return;
     }
   }
@@ -798,6 +875,7 @@ function animate(now: number): void {
   if (frame.toggleGripPreviewPressed) cycleGripPreview();
   if (frame.toggleHelpersPressed) toggleHelpers();
   if (frame.toggleSweetSpotPressed) toggleSweetSpot();
+  if (frame.toggleAutoDemoPressed) toggleAutoDemo();
   if (frame.resetFeedPressed) resetFeed();
   if (frame.drillSelect) applyMode(frame.drillSelect);
 
@@ -809,37 +887,61 @@ function animate(now: number): void {
   }
 
   if (effectiveSimDt > 0) {
-    if (frame.lungeDashPressed) {
-      player.triggerBurstLunge(frame.moveX, frame.moveZ);
-    }
-    if (frame.shotAction) {
-      if (match.isWaitingForPlayerServe()) {
-        if (match.handlePlayerServe(frame.shotAction, frame.aimTarget, player, shuttle)) {
-          input.consumeShotBuffer();
+    let activeMoveX = frame.moveX;
+    let activeMoveZ = frame.moveZ;
+
+    if (autoDemo.enabled) {
+      const demoCmd = autoDemo.computeControl(
+        effectiveSimDt,
+        player,
+        shuttle,
+        match.isWaitingForPlayerServe(),
+        match.rules.getServeBox(),
+        match.getOpponentPosition()
+      );
+      activeMoveX = demoCmd.moveX;
+      activeMoveZ = demoCmd.moveZ;
+      if (demoCmd.lungeDash) {
+        player.triggerBurstLunge(demoCmd.moveX, demoCmd.moveZ);
+      }
+      if (demoCmd.serveIntent) {
+        match.handlePlayerServe(demoCmd.serveIntent, demoCmd.aimTarget, player, shuttle);
+      } else if (demoCmd.shotAction) {
+        player.tryRequestShot(demoCmd.shotAction, demoCmd.aimTarget, shuttle);
+      }
+    } else {
+      if (frame.lungeDashPressed) {
+        player.triggerBurstLunge(frame.moveX, frame.moveZ);
+      }
+      if (frame.shotAction) {
+        if (match.isWaitingForPlayerServe()) {
+          if (match.handlePlayerServe(frame.shotAction, frame.aimTarget, player, shuttle)) {
+            input.consumeShotBuffer();
+          }
+        } else {
+          const fired = player.tryRequestShot(frame.shotAction, frame.aimTarget, shuttle);
+          if (fired) {
+            input.consumeShotBuffer();
+          }
         }
-      } else {
-        const fired = player.tryRequestShot(frame.shotAction, frame.aimTarget, shuttle);
-        if (fired) {
-          input.consumeShotBuffer();
-        }
+      }
+
+      // Anti-mash early-whiff: clicking way too early on a live incoming rally ball swings air & locks out briefly
+      if (
+        frame.shotBufferExpired &&
+        player.isSweetSpotEnabled() &&
+        !match.isWaitingForPlayerServe() &&
+        shuttle.active &&
+        shuttle.lastHitter !== 'player' &&
+        shuttle.position.z > 0.35 &&
+        !player.getReplayState().isStroking
+      ) {
+        player.triggerEarlyWhiffSwing(frame.shotBufferExpired);
       }
     }
 
-    // Anti-mash early-whiff: clicking way too early on a live incoming rally ball swings air & locks out briefly
-    if (
-      frame.shotBufferExpired &&
-      player.isSweetSpotEnabled() &&
-      !match.isWaitingForPlayerServe() &&
-      shuttle.active &&
-      shuttle.lastHitter !== 'player' &&
-      shuttle.position.z > 0.35 &&
-      !player.getReplayState().isStroking
-    ) {
-      player.triggerEarlyWhiffSwing(frame.shotBufferExpired);
-    }
-
     shuttle.update(effectiveSimDt);
-    player.update(effectiveSimDt, frame.moveX, frame.moveZ, shuttle);
+    player.update(effectiveSimDt, activeMoveX, activeMoveZ, shuttle);
     match.update(
       effectiveSimDt,
       shuttle,
@@ -860,6 +962,7 @@ function animate(now: number): void {
       playerVel: pState.vel,
       playerMode: pState.mode,
       playerStroking: pState.isStroking,
+      playerLegIK: pState.legIK,
       opponentVisible: oppState.visible,
       opponentPos: oppState.pos,
       opponentPose: oppState.pose,
@@ -867,6 +970,7 @@ function animate(now: number): void {
       opponentVel: oppState.vel,
       opponentMode: oppState.mode,
       opponentStroking: oppState.isStroking,
+      opponentLegIK: oppState.legIK,
     });
   } else if (poseLabOpen && poseLabPlaying) {
     // Loop Pose Lab animation smoothly at 0.45x slow-mo for hands-free inspection!
@@ -971,6 +1075,13 @@ requestAnimationFrame(animate);
   },
   toggleReplay() {
     toggleReplay();
+  },
+  toggleAutoDemo() {
+    toggleAutoDemo();
+  },
+  setDynamicCam(enabled: boolean) {
+    cameraRig.setDynamicBwfFollow(Boolean(enabled));
+    hud.setDynamicCamState(Boolean(enabled));
   },
   getAudioState() {
     return audio.getDebugInfo();

@@ -1,6 +1,10 @@
 import { Quaternion, Vector3 } from 'three';
 import type { GripType } from '../character/GripSystem.ts';
 import type { SkeletonPose } from '../character/HumanoidRig.ts';
+import type { LegIKFrame } from '../character/RigAdapter.ts';
+
+export type ReplaySpeed = 0.1 | 0.25 | 0.5;
+export type ReplayFocus = 'player' | 'opponent' | 'court';
 
 export interface ReplaySnapshot {
   shuttlePos: Vector3;
@@ -13,6 +17,7 @@ export interface ReplaySnapshot {
   playerVel: Vector3;
   playerMode: string;
   playerStroking: boolean;
+  playerLegIK?: LegIKFrame;
   opponentVisible: boolean;
   opponentPos: Vector3;
   opponentPose: SkeletonPose;
@@ -20,11 +25,22 @@ export interface ReplaySnapshot {
   opponentVel: Vector3;
   opponentMode: string;
   opponentStroking: boolean;
+  opponentLegIK?: LegIKFrame;
 }
 
-const MAX_FRAMES = 300; // 5.0s @ 60fps
+export interface ReplayStateInfo {
+  active: boolean;
+  paused: boolean;
+  index: number;
+  total: number;
+  timeSec: number;
+  totalSec: number;
+  speed: ReplaySpeed;
+  focus: ReplayFocus;
+}
+
+const MAX_FRAMES = 600; // 10.0s @ 60fps
 const SAMPLE_INTERVAL = 1 / 60;
-const PLAYBACK_SPEED = 0.45;
 
 function clonePose(p: SkeletonPose): SkeletonPose {
   return {
@@ -42,13 +58,35 @@ function clonePose(p: SkeletonPose): SkeletonPose {
   };
 }
 
-/** Ring-buffer highlight replay recorder (5s @ 60fps played back at 0.45x slow-mo). */
+function cloneLegIK(ik?: LegIKFrame): LegIKFrame | undefined {
+  if (!ik) return undefined;
+  return {
+    weight: ik.weight,
+    left: {
+      worldPos: ik.left.worldPos.clone(),
+      footYaw: ik.left.footYaw,
+      footPitch: ik.left.footPitch,
+      kneeOutBias: ik.left.kneeOutBias,
+    },
+    right: {
+      worldPos: ik.right.worldPos.clone(),
+      footYaw: ik.right.footYaw,
+      footPitch: ik.right.footPitch,
+      kneeOutBias: ik.right.kneeOutBias,
+    },
+  };
+}
+
+/** Ring-buffer 360° slow-mo & frame-stepping highlight replay recorder (10s @ 60fps). */
 export class ReplaySystem {
   private readonly buffer: ReplaySnapshot[] = [];
   private active = false;
   private recordAccum = 0;
   private playbackCursor = 0;
   private ordered: ReplaySnapshot[] = [];
+  private speed: ReplaySpeed = 0.25;
+  private paused = false;
+  private focus: ReplayFocus = 'player';
 
   public record(dt: number, snapshot: ReplaySnapshot): void {
     if (this.active) return;
@@ -67,6 +105,7 @@ export class ReplaySystem {
       playerVel: snapshot.playerVel.clone(),
       playerMode: snapshot.playerMode,
       playerStroking: snapshot.playerStroking,
+      playerLegIK: cloneLegIK(snapshot.playerLegIK),
       opponentVisible: snapshot.opponentVisible,
       opponentPos: snapshot.opponentPos.clone(),
       opponentPose: clonePose(snapshot.opponentPose),
@@ -74,6 +113,7 @@ export class ReplaySystem {
       opponentVel: snapshot.opponentVel.clone(),
       opponentMode: snapshot.opponentMode,
       opponentStroking: snapshot.opponentStroking,
+      opponentLegIK: cloneLegIK(snapshot.opponentLegIK),
     };
 
     if (this.buffer.length >= MAX_FRAMES) {
@@ -93,7 +133,10 @@ export class ReplaySystem {
   public start(): boolean {
     if (!this.canReplay()) return false;
     this.ordered = this.buffer.slice();
-    this.playbackCursor = 0;
+    this.playbackCursor = Math.max(0, this.ordered.length - 180);
+    this.speed = 0.25;
+    this.paused = false;
+    this.focus = 'player';
     this.active = true;
     return true;
   }
@@ -102,15 +145,84 @@ export class ReplaySystem {
     this.active = false;
     this.ordered = [];
     this.playbackCursor = 0;
+    this.paused = false;
+  }
+
+  public cycleSpeed(): ReplaySpeed {
+    this.speed = this.speed === 0.25 ? 0.5 : this.speed === 0.5 ? 0.1 : 0.25;
+    return this.speed;
+  }
+
+  public cycleFocus(): ReplayFocus {
+    this.focus =
+      this.focus === 'player' ? 'opponent' : this.focus === 'opponent' ? 'court' : 'player';
+    return this.focus;
+  }
+
+  public togglePause(): boolean {
+    if (!this.active || this.ordered.length === 0) return false;
+    const maxIdx = this.ordered.length - 1;
+    if (this.paused && this.playbackCursor >= maxIdx) {
+      this.playbackCursor = 0;
+    }
+    this.paused = !this.paused;
+    return this.paused;
+  }
+
+  public setPaused(p: boolean): void {
+    this.paused = p;
+  }
+
+  public stepFrame(delta: number): ReplaySnapshot | null {
+    if (!this.active || this.ordered.length === 0) return null;
+    this.paused = true;
+    const maxIdx = this.ordered.length - 1;
+    this.playbackCursor = Math.min(maxIdx, Math.max(0, Math.round(this.playbackCursor) + delta));
+    return this.ordered[this.playbackCursor];
+  }
+
+  public seekTo(index: number): ReplaySnapshot | null {
+    if (!this.active || this.ordered.length === 0) return null;
+    this.paused = true;
+    const maxIdx = this.ordered.length - 1;
+    this.playbackCursor = Math.min(maxIdx, Math.max(0, Math.round(index)));
+    return this.ordered[this.playbackCursor];
+  }
+
+  public getCurrentFrame(): ReplaySnapshot | null {
+    if (!this.active || this.ordered.length === 0) return null;
+    const idx = Math.min(this.ordered.length - 1, Math.max(0, Math.floor(this.playbackCursor)));
+    return this.ordered[idx];
+  }
+
+  public getState(): ReplayStateInfo {
+    const total = this.ordered.length;
+    const maxIdx = Math.max(0, total - 1);
+    const index = total > 0 ? Math.min(maxIdx, Math.max(0, Math.floor(this.playbackCursor))) : 0;
+    return {
+      active: this.active,
+      paused: this.paused,
+      index,
+      total,
+      timeSec: index / 60,
+      totalSec: maxIdx / 60,
+      speed: this.speed,
+      focus: this.focus,
+    };
   }
 
   public step(realDt: number): { frame: ReplaySnapshot; progress01: number; done: boolean } | null {
     if (!this.active || this.ordered.length === 0) return null;
-    this.playbackCursor += realDt * 60 * PLAYBACK_SPEED;
     const maxIdx = this.ordered.length - 1;
-    const done = this.playbackCursor >= maxIdx;
+    if (!this.paused) {
+      this.playbackCursor += realDt * 60 * this.speed;
+      if (this.playbackCursor >= maxIdx) {
+        this.playbackCursor = maxIdx;
+        this.paused = true;
+      }
+    }
     const idx = Math.min(maxIdx, Math.max(0, Math.floor(this.playbackCursor)));
     const progress01 = maxIdx > 0 ? Math.min(1, this.playbackCursor / maxIdx) : 1;
-    return { frame: this.ordered[idx], progress01, done };
+    return { frame: this.ordered[idx], progress01, done: idx >= maxIdx };
   }
 }

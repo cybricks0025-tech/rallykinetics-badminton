@@ -1,7 +1,13 @@
-import { MathUtils, Scene, Vector3 } from 'three';
+import { MathUtils, Quaternion, Scene, Vector3 } from 'three';
 import { type DrillMode, type ShotType, type TimingQuality } from '../config/constants.ts';
+import {
+  evaluateClosestRacketContact,
+  type ContactZone,
+  type RacketContactInfo,
+} from '../physics/RacketContact.ts';
+import { classifyArmCategory, type ArmIKTarget } from '../character/ArmIKSolver.ts';
 import { DynamicPostureLayer } from '../character/DynamicPosture.ts';
-import { FootworkController } from '../character/FootworkSystem.ts';
+import { FootworkController, type StrokeFootworkContext } from '../character/FootworkSystem.ts';
 import { GripController, type GripType } from '../character/GripSystem.ts';
 import { HumanoidRig, type SkeletonPose } from '../character/HumanoidRig.ts';
 import type { PlayerController, ShotIntent } from '../character/PlayerController.ts';
@@ -10,6 +16,7 @@ import {
   createContactShadow,
   type ContactShadowHandle,
   type ICharacterRig,
+  type LegIKFrame,
 } from '../character/RigAdapter.ts';
 import {
   PREP_POSES,
@@ -69,26 +76,38 @@ export class MatchController {
   private readonly opponentPlannedImpact = new Vector3();
   private opponentTargetShot: ShotType = 'clear';
   private opponentLegIkBlend = 1.0;
+  private opponentLastLegIK: LegIKFrame | undefined = undefined;
   private opponentIncomingSpeedKmh = 0;
   private opponentIsBackhandOverhead = false;
+  private oppCtxLowDepth = 0;
+  private oppCtxWideStretch = 0;
+  private readonly oppPrevHeadPos = new Vector3();
+  private readonly oppPrevHeadQuat = new Quaternion();
+  private readonly oppCurrHeadPos = new Vector3();
+  private readonly oppCurrHeadQuat = new Quaternion();
+  private readonly oppPrevShuttlePos = new Vector3();
+  private oppHasPrevHead = false;
+  private oppHasPrevShuttle = false;
 
   private readonly onToast: (title: string, sub: string, kind?: 'info' | 'in' | 'out' | 'tape') => void;
-  private readonly onPlayHit: (shotType: ShotType, speedKmh?: number) => void;
+  private readonly onPlayHit: (shotType: ShotType, speedKmh?: number, contactZone?: ContactZone) => void;
   private readonly onIncomingShot?: (targetPos: Vector3) => void;
   private readonly onScoreUpdate?: (snapshot: BwfScoreSnapshot, pointResult?: PointResult) => void;
   private readonly onPositionPlayer?: (x: number, z: number, serveBounds: ServeBounds | null) => void;
   private readonly onPointSound?: (playerWon: boolean, matchEnded: boolean) => void;
   private readonly onPlayerServeState?: (isServeReady: boolean) => void;
+  private readonly onOpponentContact?: (contact: RacketContactInfo) => void;
 
   constructor(
     scene: Scene,
     onToast: (title: string, sub: string, kind?: 'info' | 'in' | 'out' | 'tape') => void,
-    onPlayHit: (shotType: ShotType, speedKmh?: number) => void,
+    onPlayHit: (shotType: ShotType, speedKmh?: number, contactZone?: ContactZone) => void,
     onIncomingShot?: (targetPos: Vector3) => void,
     onScoreUpdate?: (snapshot: BwfScoreSnapshot, pointResult?: PointResult) => void,
     onPositionPlayer?: (x: number, z: number, serveBounds: ServeBounds | null) => void,
     onPointSound?: (playerWon: boolean, matchEnded: boolean) => void,
-    onPlayerServeState?: (isServeReady: boolean) => void
+    onPlayerServeState?: (isServeReady: boolean) => void,
+    onOpponentContact?: (contact: RacketContactInfo) => void
   ) {
     this.builtInOpponentRig = new HumanoidRig(scene, true);
     this.opponentRig = this.builtInOpponentRig;
@@ -104,6 +123,7 @@ export class MatchController {
     this.onPositionPlayer = onPositionPlayer;
     this.onPointSound = onPointSound;
     this.onPlayerServeState = onPlayerServeState;
+    this.onOpponentContact = onOpponentContact;
   }
 
   public setOpponentRig(rig: ICharacterRig): void {
@@ -129,6 +149,10 @@ export class MatchController {
     return this.mode === 'ai' && this.rules.phase === 'player_serve';
   }
 
+  public getOpponentPosition(): Vector3 {
+    return this.opponentPos;
+  }
+
   public getOpponentReplayState(): {
     visible: boolean;
     pos: Vector3;
@@ -137,6 +161,7 @@ export class MatchController {
     vel: Vector3;
     mode: string;
     isStroking: boolean;
+    legIK: LegIKFrame | undefined;
   } {
     return {
       visible: this.opponentActive,
@@ -146,6 +171,7 @@ export class MatchController {
       vel: this.opponentVel.clone(),
       mode: this.opponentFootwork.mode,
       isStroking: Boolean(this.opponentStroke),
+      legIK: this.opponentLastLegIK,
     };
   }
 
@@ -162,7 +188,8 @@ export class MatchController {
     replayDt = 0.016,
     mode = 'idle',
     vel?: Vector3,
-    isStroking = false
+    isStroking = false,
+    legIK?: LegIKFrame
   ): void {
     this.opponentRig.setVisible(visible);
     this.opponentShadow.update(pos.x, pos.z, pose.hipOffsetY, visible);
@@ -173,7 +200,7 @@ export class MatchController {
     const vx = vel ? vel.x : 0;
     const vz = vel ? vel.z : 0;
     this.opponentRig.updateLocomotion?.(mode, replayDt, isStroking, vx, vz, Math.hypot(vx, vz));
-    this.opponentRig.applyPose(pose, gripState, replayDt, undefined);
+    this.opponentRig.applyPose(pose, gripState, replayDt, legIK);
   }
 
   public setMode(mode: DrillMode, shuttle: ShuttlePhysics): void {
@@ -715,13 +742,24 @@ export class MatchController {
     const oppLocalVx = -(this.opponentPos.x - prevOppX) / safeDt;
     const oppLocalVz = -(this.opponentPos.z - prevOppZ) / safeDt;
     this.opponentVel.set(oppLocalVx, 0, oppLocalVz);
+    const oppStrokeCtx: StrokeFootworkContext | undefined = this.opponentStroke
+      ? {
+          strokeId: this.opponentStroke.id,
+          strokeU: this.opponentStrokeU,
+          impactU: this.opponentStroke.impactU,
+          prepU: this.opponentStroke.prepU,
+          contactWorldPos: this.opponentPlannedImpact,
+          isAirborne: false,
+        }
+      : undefined;
     const oppFw = this.opponentFootwork.update(
       dt,
       this.opponentPos,
       oppLocalVx,
       oppLocalVz,
       Math.hypot(oppLocalVx, oppLocalVz) > 0.4,
-      -1
+      -1,
+      oppStrokeCtx
     );
 
     let desiredPose: SkeletonPose = oppFw.pose;
@@ -736,11 +774,11 @@ export class MatchController {
       if (this.opponentStrokeU >= 1.0) {
         this.opponentStroke = null;
         this.opponentInertializer.triggerTransition(0.22);
-        this.opponentLegIkBlend = Math.min(1, this.opponentLegIkBlend + dt / 0.18);
+        this.opponentLegIkBlend = 1.0;
       } else {
         desiredPose = sampleStrokePose(spec, this.opponentStrokeU);
-        this.opponentLegIkBlend = Math.max(0, this.opponentLegIkBlend - dt / 0.09);
-        this.opponentFootwork.syncFeetNear(this.opponentPos, -1, dt);
+        // Keep AI feet world-locked throughout all grounded strokes
+        this.opponentLegIkBlend = 1.0;
       }
     } else if (isOppServe) {
       this.opponentGrip.setTargetGrip('forehand_v');
@@ -779,7 +817,46 @@ export class MatchController {
       };
     }
 
-    // Mirror shuttle position into opponent local -Z/+X frame for DynamicPostureLayer head/eye tracking
+    // Gentle context modulation for AI opponent low/wide saves (mirrored 180° local frame)
+    let oppRawLow = 0;
+    let oppRawWide = 0;
+    let oppSideSign = 1;
+    const oppIsOverhead = Boolean(
+      this.opponentStroke &&
+        (this.opponentStroke.id === 'fh_clear' ||
+          this.opponentStroke.id === 'fh_smash' ||
+          this.opponentStroke.id === 'fh_drop' ||
+          this.opponentStroke.id === 'bh_clear' ||
+          this.opponentStroke.id === 'bh_drop')
+    );
+    if (this.opponentStroke && this.opponentImpactPending) {
+      const oppDxLocal = -(this.opponentPlannedImpact.x - this.opponentPos.x);
+      oppSideSign = oppDxLocal >= 0 ? 1 : -1;
+      oppRawLow = oppIsOverhead ? 0 : MathUtils.clamp((1.22 - this.opponentPlannedImpact.y) / 0.72, 0, 1);
+      oppRawWide = MathUtils.clamp((Math.abs(oppDxLocal) - 0.38) / 0.68, 0, 1);
+    }
+    const oppCtxLerp = 1 - Math.exp(-safeDt / 0.065);
+    this.oppCtxLowDepth += (oppRawLow - this.oppCtxLowDepth) * oppCtxLerp;
+    this.oppCtxWideStretch += (oppRawWide - this.oppCtxWideStretch) * oppCtxLerp;
+    if (this.oppCtxLowDepth > 0.01 || this.oppCtxWideStretch > 0.01) {
+      desiredPose = {
+        ...desiredPose,
+        hipOffsetY: desiredPose.hipOffsetY - (oppIsOverhead ? 0 : 0.09 * this.oppCtxLowDepth),
+        hipOffsetX: desiredPose.hipOffsetX + oppSideSign * 0.048 * this.oppCtxWideStretch,
+        spineRot: [
+          desiredPose.spineRot[0] - 0.12 * this.oppCtxLowDepth,
+          desiredPose.spineRot[1],
+          desiredPose.spineRot[2] - oppSideSign * 0.09 * this.oppCtxWideStretch,
+        ],
+        chestRot: [
+          desiredPose.chestRot[0],
+          desiredPose.chestRot[1],
+          desiredPose.chestRot[2] - oppSideSign * 0.07 * this.oppCtxWideStretch,
+        ],
+      };
+    }
+
+    // Mirror shuttle position & velocity into opponent local -Z/+X frame for DynamicPostureLayer head/eye tracking
     const mirroredShuttle =
       !isOppServe && shuttle.active
         ? new Vector3(
@@ -788,6 +865,10 @@ export class MatchController {
             2 * this.opponentPos.z - shuttle.position.z
           )
         : new Vector3(this.opponentPos.x, 1.55, this.opponentPos.z - 4.0);
+    const mirroredShuttleVel =
+      !isOppServe && shuttle.active
+        ? new Vector3(-shuttle.velocity.x, shuttle.velocity.y, -shuttle.velocity.z)
+        : null;
 
     desiredPose = this.opponentPosture.apply(desiredPose, {
       dt,
@@ -795,12 +876,35 @@ export class MatchController {
       velocity: this.opponentVel,
       isStroking: Boolean(this.opponentStroke),
       shuttlePos: isOppServe ? null : mirroredShuttle,
+      shuttleVelocity: isOppServe ? null : mirroredShuttleVel,
       isServeReady: isOppServe,
     });
 
     const oppLegIK = { ...oppFw.legIK, weight: this.opponentLegIkBlend };
+    this.opponentLastLegIK = oppLegIK;
 
     this.opponentPose = this.opponentInertializer.update(desiredPose, dt, this.opponentStroke ? 32 : 18);
+
+    // Exact analytical 2-Bone Right-Arm IK for AI opponent contact
+    let oppArmIK: ArmIKTarget | undefined = undefined;
+    if (this.opponentStroke && this.opponentImpactPending) {
+      const impactTarget = this.opponentStroke.impactU;
+      const span = Math.max(0.04, impactTarget - this.opponentStrokeStartU);
+      const t = MathUtils.clamp((this.opponentStrokeU - this.opponentStrokeStartU) / span, 0, 1);
+      const aimW = t * t * (3 - 2 * t);
+      if (aimW > 0.05) {
+        const liveTarget = shuttle.active
+          ? this.opponentPlannedImpact.clone().lerp(shuttle.position, aimW)
+          : this.opponentPlannedImpact.clone();
+        oppArmIK = {
+          contactWorldPos: liveTarget,
+          weight: aimW,
+          category: classifyArmCategory(this.opponentStroke.id),
+          forearmTwist: this.opponentPose.rForearmTwist,
+        };
+      }
+    }
+
     const gripState = this.opponentGrip.update(dt, this.opponentPose.fingerSqueeze);
     const oppSpeed = Math.hypot(oppLocalVx, oppLocalVz);
     this.opponentRig.root.position.copy(this.opponentPos);
@@ -812,58 +916,17 @@ export class MatchController {
       oppLocalVz,
       oppSpeed
     );
-    this.opponentRig.applyPose(this.opponentPose, gripState, dt, oppLegIK);
-
-    // AI 3D contact-aim convergence (transform world error into opponent 180° local frame!)
-    if (this.opponentStroke && this.opponentImpactPending) {
-      const impactTarget = this.opponentStroke.impactU;
-      const span = Math.max(0.04, impactTarget - this.opponentStrokeStartU);
-      const t = MathUtils.clamp((this.opponentStrokeU - this.opponentStrokeStartU) / span, 0, 1);
-      const aimW = t * t * (3 - 2 * t);
-      if (aimW > 0.05) {
-        const liveTarget = shuttle.active
-          ? this.opponentPlannedImpact.clone().lerp(shuttle.position, aimW)
-          : this.opponentPlannedImpact;
-        const aimedPose: SkeletonPose = {
-          ...this.opponentPose,
-          spineRot: [...this.opponentPose.spineRot],
-          chestRot: [...this.opponentPose.chestRot],
-          rShoulderRot: [...this.opponentPose.rShoulderRot],
-          rWristRot: [...this.opponentPose.rWristRot],
-        };
-        for (let iter = 0; iter < 2; iter++) {
-          const headPos = this.opponentRig.getRacketHeadWorldPosition();
-          const shoulderPos = this.opponentRig.getRightShoulderWorldPosition();
-          const errW = liveTarget.clone().sub(headPos);
-          const errLen = errW.length();
-          if (errLen <= 0.03 || errLen > 1.25) break;
-          // Opponent is rotated 180° around Y: local = (-x, y, -z)
-          const errL = new Vector3(-errW.x, errW.y, -errW.z);
-          const rW = headPos.sub(shoulderPos);
-          const rL = new Vector3(-rW.x, rW.y, -rW.z);
-          const rLenSq = Math.max(0.20, rL.lengthSq());
-          const deltaOmega = rL.cross(errL).multiplyScalar(1 / rLenSq);
-          const scale = aimW * 0.55;
-          const dPitch = MathUtils.clamp(deltaOmega.x * scale, -0.26, 0.26);
-          const dYaw = MathUtils.clamp(deltaOmega.y * scale, -0.22, 0.22);
-          const dRoll = MathUtils.clamp(deltaOmega.z * scale, -0.26, 0.26);
-          aimedPose.rShoulderRot[0] += dPitch * 0.8;
-          aimedPose.rShoulderRot[1] += dYaw * 0.8;
-          aimedPose.rShoulderRot[2] += dRoll * 0.8;
-          aimedPose.rWristRot[0] += MathUtils.clamp(dPitch * 0.25, -0.12, 0.12);
-          aimedPose.rWristRot[2] += MathUtils.clamp(dRoll * 0.25, -0.12, 0.12);
-          aimedPose.spineRot[1] += dYaw * 0.2;
-          this.opponentRig.applyPose(aimedPose, gripState, 0, oppLegIK);
-        }
-        this.opponentPose = aimedPose;
-      }
-    }
+    this.opponentRig.applyPose(this.opponentPose, gripState, dt, oppLegIK, oppArmIK);
+    this.opponentRig.getRacketHeadWorldTransform(this.oppCurrHeadPos, this.oppCurrHeadQuat);
 
     if (shouldFireImpact && this.opponentImpactPending) {
       this.opponentImpactPending = false;
       const oppHead = this.opponentRig.getRacketHeadWorldPosition();
       if (!shuttle.active || shuttle.position.distanceTo(oppHead) > 1.15) {
         // Authentic AI whiff/miss when overwhelmed by speed or angle
+        this.oppPrevHeadPos.copy(this.oppCurrHeadPos);
+        this.oppPrevHeadQuat.copy(this.oppCurrHeadQuat);
+        this.oppHasPrevHead = true;
         return;
       }
 
@@ -879,6 +942,25 @@ export class MatchController {
       } else if (stretchDist > 0.78 || incomingKmh > 235) {
         aiQuality = 'late';
       }
+
+      const oppPrevSample = this.oppHasPrevHead
+        ? { center: this.oppPrevHeadPos, quat: this.oppPrevHeadQuat }
+        : { center: this.oppCurrHeadPos, quat: this.oppCurrHeadQuat };
+      const oppPrevBall = this.oppHasPrevShuttle ? this.oppPrevShuttlePos : shuttle.position;
+      const oppContact = evaluateClosestRacketContact(
+        oppPrevSample,
+        { center: this.oppCurrHeadPos, quat: this.oppCurrHeadQuat },
+        oppPrevBall,
+        shuttle.position,
+        dt,
+        1,
+        {
+          quality: aiQuality,
+          reachDistXZ: stretchDist,
+          incomingSpeedKmh: incomingKmh,
+          isBackhandOverhead: this.opponentIsBackhandOverhead,
+        }
+      );
 
       // Smart directional placement: ~65% away from player, ~35% body/random
       const px = playerPos ? playerPos.x : 0;
@@ -908,6 +990,9 @@ export class MatchController {
         playerSpeedMs: Math.hypot(oppLocalVx, oppLocalVz),
         isBackhandOverhead: this.opponentIsBackhandOverhead,
         reachDistXZ: stretchDist,
+        contactZone: oppContact.zone,
+        contactU: oppContact.u,
+        contactV: oppContact.v,
       };
       const solved = solveShotVelocity(
         start,
@@ -925,7 +1010,18 @@ export class MatchController {
       this.rules.recordShot(solved.speedKmh);
       this.onScoreUpdate?.(this.rules.getSnapshot());
       this.onIncomingShot?.(aimVec);
-      this.onPlayHit(this.opponentTargetShot, solved.speedKmh);
+      this.onPlayHit(this.opponentTargetShot, solved.speedKmh, oppContact.zone);
+      this.onOpponentContact?.(oppContact);
+    }
+
+    this.oppPrevHeadPos.copy(this.oppCurrHeadPos);
+    this.oppPrevHeadQuat.copy(this.oppCurrHeadQuat);
+    this.oppHasPrevHead = true;
+    if (shuttle.active) {
+      this.oppPrevShuttlePos.copy(shuttle.position);
+      this.oppHasPrevShuttle = true;
+    } else {
+      this.oppHasPrevShuttle = false;
     }
 
     this.opponentShadow.update(this.opponentPos.x, this.opponentPos.z, this.opponentPose.hipOffsetY, true);

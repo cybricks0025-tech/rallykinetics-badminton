@@ -6,7 +6,9 @@ import {
 import { type GripInfo } from '../character/GripSystem.ts';
 import { type LocomotionMocapBinding, type LocomotionSlot, type MocapBinding } from '../character/RigAdapter.ts';
 import { STROKE_LIBRARY, type StrokeId } from '../character/StrokeKinematics.ts';
+import type { RacketContactInfo } from '../physics/RacketContact.ts';
 import type { BwfScoreSnapshot } from './BwfRules.ts';
+import type { ReplayFocus, ReplayStateInfo } from './ReplaySystem.ts';
 
 export type PoseLabCamPreset = 'side' | 'front' | 'grip';
 export type PoseLabSelection = StrokeId | 'ready' | 'fw_split' | 'fw_chasse' | 'fw_rear' | 'fw_lunge' | 'fw_bh_lunge';
@@ -48,6 +50,14 @@ export interface HudCallbacks {
   onImportVideoJson: (file: File) => void;
   onRematch?: () => void;
   onSwitchToDrills?: () => void;
+  onToggleAutoDemo?: () => void;
+  onToggleDynamicCam?: () => void;
+  onReplayTogglePlay?: () => void;
+  onReplayStepFrame?: (delta: number) => void;
+  onReplaySeek?: (index: number) => void;
+  onReplayCycleSpeed?: () => void;
+  onReplayCycleFocus?: () => void;
+  onReplayExit?: () => void;
 }
 
 export class HudController {
@@ -72,11 +82,24 @@ export class HudController {
   private readonly btnHelpers = document.getElementById('btn-helpers')!;
   private readonly btnSweetSpot = document.getElementById('btn-sweetspot')!;
   private readonly btnFeed = document.getElementById('btn-feed')!;
+  private readonly btnAutoDemo = document.getElementById('btn-auto-demo')!;
+  private readonly btnDynamicCam = document.getElementById('btn-dynamic-cam')!;
   private readonly btnReplay = document.getElementById('btn-replay')!;
   private readonly btnAudio = document.getElementById('btn-audio')!;
   private readonly btnTouchMode = document.getElementById('btn-touch-mode')!;
   private readonly sliderVolume = document.getElementById('slider-volume') as HTMLInputElement;
   private readonly replayBadgeEl = document.getElementById('hud-replay-badge')!;
+  private readonly demoPillEl = document.getElementById('hud-demo-pill')!;
+  private readonly btnDemoTakeover = document.getElementById('btn-demo-takeover')!;
+  private readonly replayDeckEl = document.getElementById('replay-deck')!;
+  private readonly replaySeekEl = document.getElementById('replay-seek') as HTMLInputElement;
+  private readonly replayTimeEl = document.getElementById('replay-time')!;
+  private readonly btnReplayPlay = document.getElementById('btn-replay-play')!;
+  private readonly btnReplayPrev = document.getElementById('btn-replay-prev')!;
+  private readonly btnReplayNext = document.getElementById('btn-replay-next')!;
+  private readonly btnReplaySpeed = document.getElementById('btn-replay-speed')!;
+  private readonly btnReplayFocus = document.getElementById('btn-replay-focus')!;
+  private readonly btnReplayExit = document.getElementById('btn-replay-exit')!;
   private readonly btnPoseLab = document.getElementById('btn-poselab')!;
   private readonly poseLabPanel = document.getElementById('pose-lab-panel')!;
   private readonly btnPoseLabClose = document.getElementById('btn-poselab-close')!;
@@ -147,6 +170,11 @@ export class HudController {
   private readonly mstatAces = document.getElementById('mstat-aces')!;
   private readonly btnRematch = document.getElementById('btn-rematch')!;
   private readonly btnToDrills = document.getElementById('btn-to-drills')!;
+  private readonly contactRadarEl = document.getElementById('contact-radar')!;
+  private readonly radarDotEl = document.getElementById('radar-dot')!;
+  private readonly radarZoneEl = document.getElementById('radar-zone')!;
+  private readonly radarBadgeEl = document.getElementById('radar-badge')!;
+  private readonly radarMetricsEl = document.getElementById('radar-metrics')!;
 
   private toastTimer = 0;
   private showLabTelemetryInMatch = false;
@@ -178,7 +206,19 @@ export class HudController {
     this.btnHelpers.addEventListener('click', callbacks.onToggleHelpers);
     this.btnSweetSpot.addEventListener('click', () => callbacks.onToggleSweetSpot?.());
     this.btnFeed.addEventListener('click', callbacks.onResetFeed);
+    this.btnAutoDemo.addEventListener('click', () => callbacks.onToggleAutoDemo?.());
+    this.btnDemoTakeover.addEventListener('click', () => callbacks.onToggleAutoDemo?.());
+    this.btnDynamicCam.addEventListener('click', () => callbacks.onToggleDynamicCam?.());
     this.btnReplay.addEventListener('click', callbacks.onToggleReplay);
+    this.btnReplayPlay.addEventListener('click', () => callbacks.onReplayTogglePlay?.());
+    this.btnReplayPrev.addEventListener('click', () => callbacks.onReplayStepFrame?.(-1));
+    this.btnReplayNext.addEventListener('click', () => callbacks.onReplayStepFrame?.(1));
+    this.btnReplaySpeed.addEventListener('click', () => callbacks.onReplayCycleSpeed?.());
+    this.btnReplayFocus.addEventListener('click', () => callbacks.onReplayCycleFocus?.());
+    this.btnReplayExit.addEventListener('click', () => callbacks.onReplayExit?.());
+    this.replaySeekEl.addEventListener('input', () => {
+      callbacks.onReplaySeek?.(Number(this.replaySeekEl.value));
+    });
     this.btnAudio.addEventListener('click', callbacks.onToggleAudio);
     this.btnTouchMode.addEventListener('click', () => callbacks.onToggleTouchMode?.());
     this.sliderVolume.addEventListener('input', () => {
@@ -478,12 +518,79 @@ export class HudController {
   public setSweetSpotEnabled(enabled: boolean): void {
     this.btnSweetSpot.classList.toggle('active', enabled);
     this.btnSweetSpot.textContent = enabled ? '甜蜜點：開 (B)' : '甜蜜點：關 (B)';
+    this.contactRadarEl.classList.toggle('hidden', !enabled);
+  }
+
+  public showContactRadar(
+    actor: 'player' | 'ai',
+    contact: RacketContactInfo,
+    isSuperSmash = false
+  ): void {
+    const u = Math.max(-1.08, Math.min(1.08, contact.u));
+    const v = Math.max(-1.08, Math.min(1.08, contact.v));
+    this.radarDotEl.setAttribute('cx', (u * 13.5).toFixed(2));
+    this.radarDotEl.setAttribute('cy', (-v * 18.2).toFixed(2));
+    this.radarDotEl.classList.remove('hidden');
+
+    const actorLabel = actor === 'player' ? '我方' : 'AI';
+    const zoneClass = isSuperSmash
+      ? 'zone-super'
+      : contact.zone === 'sweet'
+        ? 'zone-sweet'
+        : contact.zone === 'off_center'
+          ? 'zone-off'
+          : 'zone-frame';
+    const badgeLabel = isSuperSmash
+      ? '超級甜區'
+      : contact.zone === 'sweet'
+        ? '甜區'
+        : contact.zone === 'off_center'
+          ? '偏心'
+          : '擦框';
+
+    this.contactRadarEl.classList.remove('zone-sweet', 'zone-super', 'zone-off', 'zone-frame', 'pulse');
+    this.contactRadarEl.classList.add(zoneClass);
+    void this.contactRadarEl.offsetWidth; // restart brief pulse cleanly
+    this.contactRadarEl.classList.add('pulse');
+
+    this.radarZoneEl.textContent = `${actorLabel} · ${badgeLabel}`;
+    this.radarBadgeEl.textContent = badgeLabel;
+    this.radarBadgeEl.classList.remove('hidden');
+    const sign = contact.faceAngleDeg >= 0 ? '+' : '';
+    this.radarMetricsEl.textContent = `${contact.racketSpeedMs.toFixed(1)} m/s · ${sign}${Math.round(contact.faceAngleDeg)}°`;
   }
 
   public setReplayActive(active: boolean): void {
     this.btnReplay.classList.toggle('highlight', active);
-    this.btnReplay.textContent = active ? '結束回放 (C)' : '精采回放 (C)';
-    this.replayBadgeEl.classList.toggle('hidden', !active);
+    this.btnReplay.textContent = active ? '結束回放 (C)' : '回放 (C)';
+    this.replayDeckEl.classList.toggle('hidden', !active);
+    this.replayBadgeEl.classList.add('hidden');
+  }
+
+  public updateReplayDeck(state: ReplayStateInfo): void {
+    const maxIdx = Math.max(0, state.total - 1);
+    this.replaySeekEl.max = String(maxIdx);
+    this.replaySeekEl.value = String(state.index);
+    this.replayTimeEl.textContent = `${state.timeSec.toFixed(2)} / ${state.totalSec.toFixed(2)} s`;
+    this.btnReplayPlay.textContent = state.paused ? '播放' : '暫停';
+    this.btnReplaySpeed.textContent = `${state.speed}×`;
+    const focusLabels: Record<ReplayFocus, string> = {
+      player: '我方',
+      opponent: '對手',
+      court: '全場',
+    };
+    this.btnReplayFocus.textContent = `焦點：${focusLabels[state.focus]}`;
+  }
+
+  public setAutoDemoState(active: boolean): void {
+    this.btnAutoDemo.classList.toggle('active', active);
+    this.btnAutoDemo.textContent = active ? '停止示範 (U)' : 'AI 示範 (U)';
+    this.demoPillEl.classList.toggle('hidden', !active);
+  }
+
+  public setDynamicCamState(enabled: boolean): void {
+    this.btnDynamicCam.classList.toggle('active', enabled);
+    this.btnDynamicCam.textContent = enabled ? '動態鏡頭：開' : '動態鏡頭：關';
   }
 
   public setTouchModeState(enabled: boolean): void {
