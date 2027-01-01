@@ -478,7 +478,7 @@ export class GlbHumanoidRig implements ICharacterRig {
         const mats = Array.isArray(meshMat) ? meshMat : [meshMat];
         for (const m of mats) {
           if (m && typeof m === 'object' && 'envMapIntensity' in m) {
-            (m as { envMapIntensity: number }).envMapIntensity = 0.72;
+            (m as { envMapIntensity: number }).envMapIntensity = 0.95;
           }
         }
       }
@@ -875,11 +875,11 @@ export class GlbHumanoidRig implements ICharacterRig {
     // (normalized strafe clips already carry ±35.5° yaw, so keep extra offset subtle)
     let targetYaw = 0;
     if (wantsMocapLegs) {
-      if (mode === 'rear_fh') targetYaw = -0.42;
-      else if (mode === 'rear_bh') targetYaw = 0.42;
-      else if (mode === 'chasse_right') targetYaw = -0.06;
-      else if (mode === 'chasse_left') targetYaw = 0.06;
-      else if (mode === 'approach_forward') targetYaw = 0.08;
+      if (mode === 'rear_fh') targetYaw = -0.24;
+      else if (mode === 'rear_bh') targetYaw = 0.24;
+      else if (mode === 'chasse_right') targetYaw = -0.04;
+      else if (mode === 'chasse_left') targetYaw = 0.04;
+      else if (mode === 'approach_forward') targetYaw = 0.06;
     }
     this.currentBodyYawOffset = MathUtils.lerp(this.currentBodyYawOffset, targetYaw, Math.min(1, dt * 10));
 
@@ -955,6 +955,15 @@ export class GlbHumanoidRig implements ICharacterRig {
       this.slotCurrentWeights.set(slot, MathUtils.lerp(curW, tW, Math.min(1, dt * 12)));
     }
 
+    // Read normalized cycle phase of dominant clip so newly activated clips stay stride-synced
+    let domPhase = 0;
+    if (this.activeLocoAction && this.activeLocoAction.isRunning()) {
+      const domDur = this.activeLocoAction.getClip().duration;
+      if (domDur > 0.05) {
+        domPhase = ((this.activeLocoAction.time % domDur) + domDur) % domDur / domDur;
+      }
+    }
+
     // Configure each UNIQUE AnimationAction exactly ONCE per frame
     let dominantSlot: LocomotionSlot | null = null;
     let dominantW = -1;
@@ -969,6 +978,12 @@ export class GlbHumanoidRig implements ICharacterRig {
       if (nextW > 0.01) {
         anyActionActive = true;
         if (!action.isRunning()) action.play();
+        if (curW <= 0.015 && nextW > 0.015 && action !== this.activeLocoAction) {
+          const clipDur = action.getClip().duration;
+          if (clipDur > 0.05) {
+            action.time = domPhase * clipDur;
+          }
+        }
         action.enabled = true;
         action.setEffectiveWeight(nextW);
         const nativeSpd = this.getClipNativeSpeed(clipName);
@@ -1353,6 +1368,16 @@ export class GlbHumanoidRig implements ICharacterRig {
       this.applyCharWorld('lThigh', fkLThigh);
       this.applyCharWorld('lShin', fkLShin);
       this.applyCharWorld('lFoot', fkLFoot);
+      if (!useMocapBlend) {
+        if (this.bones.rToe) {
+          const rRest = this.restQuats.get(this.bones.rToe);
+          if (rRest) this.bones.rToe.quaternion.copy(rRest);
+        }
+        if (this.bones.lToe) {
+          const lRest = this.restQuats.get(this.bones.lToe);
+          if (lRest) this.bones.lToe.quaternion.copy(lRest);
+        }
+      }
 
       if (w < 0.99) {
         this.clampFeetAboveFloor(true);
@@ -1367,8 +1392,73 @@ export class GlbHumanoidRig implements ICharacterRig {
     this.applyCharWorld('lThigh', fkLThigh);
     this.applyCharWorld('lShin', fkLShin);
     this.applyCharWorld('lFoot', fkLFoot);
+    if (!useMocapBlend) {
+      if (this.bones.rToe) {
+        const rRest = this.restQuats.get(this.bones.rToe);
+        if (rRest) this.bones.rToe.quaternion.copy(rRest);
+      }
+      if (this.bones.lToe) {
+        const lRest = this.restQuats.get(this.bones.lToe);
+        if (lRest) this.bones.lToe.quaternion.copy(lRest);
+      }
+    }
 
     this.clampFeetAboveFloor(false);
+  }
+
+  /** Clamps ankles & toes to true athletic joint limits so shoes never roll or twist sideways on reversals/stops. */
+  private stabilizeAnklesAndToes(): boolean {
+    let adjusted = false;
+    const footKeys: HumanoidBoneKey[] = ['rFoot', 'lFoot'];
+    for (const k of footKeys) {
+      const bone = this.bones[k];
+      const rest = bone ? this.restQuats.get(bone) : undefined;
+      if (!bone || !rest) continue;
+      this._qTmp.copy(rest).invert().multiply(bone.quaternion);
+      this._euler.setFromQuaternion(this._qTmp, 'YXZ');
+      const cx = MathUtils.clamp(this._euler.x, -0.74, 0.62);
+      const cy = MathUtils.clamp(this._euler.y, -0.23, 0.23);
+      const cz = MathUtils.clamp(this._euler.z, -0.21, 0.21);
+      if (
+        Math.abs(cx - this._euler.x) > 1e-4 ||
+        Math.abs(cy - this._euler.y) > 1e-4 ||
+        Math.abs(cz - this._euler.z) > 1e-4
+      ) {
+        this._euler.set(cx, cy, cz, 'YXZ');
+        this._qTmp.setFromEuler(this._euler);
+        bone.quaternion.copy(rest).multiply(this._qTmp);
+        adjusted = true;
+      }
+    }
+    const toeKeys: HumanoidBoneKey[] = ['rToe', 'lToe'];
+    for (const k of toeKeys) {
+      const bone = this.bones[k];
+      const rest = bone ? this.restQuats.get(bone) : undefined;
+      if (!bone || !rest) continue;
+      this._qTmp.copy(rest).invert().multiply(bone.quaternion);
+      this._euler.setFromQuaternion(this._qTmp, 'YXZ');
+      const cx = MathUtils.clamp(this._euler.x, -0.32, 0.36);
+      if (
+        Math.abs(cx - this._euler.x) > 1e-4 ||
+        Math.abs(this._euler.y) > 1e-4 ||
+        Math.abs(this._euler.z) > 1e-4
+      ) {
+        this._euler.set(cx, 0, 0, 'YXZ');
+        this._qTmp.setFromEuler(this._euler);
+        bone.quaternion.copy(rest).multiply(this._qTmp);
+        adjusted = true;
+      }
+    }
+    if (adjusted) {
+      for (const k of ['rFoot', 'lFoot', 'rToe', 'lToe'] as HumanoidBoneKey[]) {
+        const bone = this.bones[k];
+        if (!bone) continue;
+        let prev = this.prevLowerLocalQuat.get(k);
+        if (prev) prev.copy(bone.quaternion);
+        else this.prevLowerLocalQuat.set(k, bone.quaternion.clone());
+      }
+    }
+    return adjusted;
   }
 
   /** Ensures feet, toes (and optionally hips/chest during dives) stay cleanly above the court floor y = 0. */
@@ -1570,6 +1660,10 @@ export class GlbHumanoidRig implements ICharacterRig {
         this.root.updateMatrixWorld(true);
         this.clampFeetAboveFloor(false);
       }
+      if (this.stabilizeAnklesAndToes()) {
+        this.root.updateMatrixWorld(true);
+        this.clampFeetAboveFloor(false);
+      }
     } else if (this.prevLowerLocalQuat.size > 0) {
       for (const key of LOWER_BODY_KEYS) {
         const bone = this.bones[key];
@@ -1578,6 +1672,7 @@ export class GlbHumanoidRig implements ICharacterRig {
           bone.quaternion.copy(prev);
         }
       }
+      this.stabilizeAnklesAndToes();
       this.clampFeetAboveFloor(false);
     }
 

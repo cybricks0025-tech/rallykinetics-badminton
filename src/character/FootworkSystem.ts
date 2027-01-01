@@ -578,23 +578,25 @@ export class FootworkController {
       const restRX = worldPos.x + cosI * lateralStance;
       const restRZ = worldPos.z - sinI * lateralStance;
 
-      // Clamp any stranded PLANTED foot horizontally within 0.44m of hips so stops after slides/dives never yank a leg!
+      // Clamp any stranded PLANTED foot horizontally within 0.36m of hips so stops after slides/dives never yank/twist a leg!
       // NEVER touch foot.targetPos while mid-step (stepU < 1), otherwise it overwrites the homeward recovery target!
-      const clampFootReach = (foot: FootState, outPos: Vector3) => {
+      const clampFootReach = (foot: FootState, side: 'left' | 'right', outPos: Vector3) => {
         if (foot.stepU < 1) return;
         const dx = foot.plantedPos.x - worldPos.x;
         const dz = foot.plantedPos.z - worldPos.z;
         const dist = Math.hypot(dx, dz);
-        if (dist > 0.44) {
-          const s = 0.44 / dist;
+        if (dist > 0.36) {
+          const s = 0.36 / dist;
           foot.plantedPos.set(worldPos.x + dx * s, 0, worldPos.z + dz * s);
           foot.startPos.copy(foot.plantedPos);
           foot.targetPos.copy(foot.plantedPos);
+          const restYaw = idleHeadingYaw + (side === 'left' ? 0.11 : -0.11);
+          foot.yaw += shortestAngleDiff(foot.yaw, restYaw) * 0.35;
           outPos.copy(foot.plantedPos);
         }
       };
-      clampFootReach(this.leftFoot, this._outL);
-      clampFootReach(this.rightFoot, this._outR);
+      clampFootReach(this.leftFoot, 'left', this._outL);
+      clampFootReach(this.rightFoot, 'right', this._outR);
 
       const lDist = Math.hypot(this.leftFoot.plantedPos.x - restLX, this.leftFoot.plantedPos.z - restLZ);
       const rDist = Math.hypot(this.rightFoot.plantedPos.x - restRX, this.rightFoot.plantedPos.z - restRZ);
@@ -608,9 +610,9 @@ export class FootworkController {
           } else {
             this.startFootStep(this.rightFoot, 'right', restRX, restRZ, idleHeadingYaw - 0.11, 0.13, 0.045);
           }
-        } else if (lDist > 0.12 || lYawErr > 0.35) {
+        } else if (lDist > 0.12 || lYawErr > 0.24) {
           this.startFootStep(this.leftFoot, 'left', restLX, restLZ, idleHeadingYaw + 0.11, 0.16, 0.04);
-        } else if (rDist > 0.12 || rYawErr > 0.35) {
+        } else if (rDist > 0.12 || rYawErr > 0.24) {
           this.startFootStep(this.rightFoot, 'right', restRX, restRZ, idleHeadingYaw - 0.11, 0.16, 0.04);
         }
       }
@@ -668,7 +670,7 @@ export class FootworkController {
         lLandPhase = 0.42;
         lStanceDur = MathUtils.lerp(0.44, 0.26, speedRatio);
         lLandAhead = 0.02 * speedRatio;
-        lTargetYaw = footHeadingYaw + 0.34;
+        lTargetYaw = footHeadingYaw + 0.18;
       } else {
         freqHz = MathUtils.lerp(1.75, 3.10, speedRatio);
         lateralStance = isChasse ? 0.175 : 0.17;
@@ -746,10 +748,11 @@ export class FootworkController {
           const dx = foot.plantedPos.x - worldPos.x;
           const dz = foot.plantedPos.z - worldPos.z;
           const dist = Math.hypot(dx, dz);
-          if (dist > 0.46) {
-            const s = 0.46 / dist;
+          if (dist > 0.42) {
+            const s = 0.42 / dist;
             foot.plantedPos.x = worldPos.x + dx * s;
             foot.plantedPos.z = worldPos.z + dz * s;
+            foot.yaw += shortestAngleDiff(foot.yaw, targetYaw) * 0.30;
           }
           outPos.copy(foot.plantedPos);
           const uStance = localP / Math.max(0.01, stanceDur);

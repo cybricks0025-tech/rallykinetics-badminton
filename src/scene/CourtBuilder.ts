@@ -90,15 +90,15 @@ function createArenaEnvironment(renderer: WebGLRenderer): ReturnType<PMREMGenera
 
   // Soft emerald court bounce floor
   const floorGeo = track(new PlaneGeometry(18, 22));
-  const floorMat = track(new MeshBasicMaterial({ color: '#0e5b46' }));
+  const floorMat = track(new MeshBasicMaterial({ color: '#0f6b50' }));
   const floor = new Mesh(floorGeo, floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = -4;
   envScene.add(floor);
 
-  // 6 warm-white overhead LED stadium light banks
-  const panelGeo = track(new PlaneGeometry(3.2, 4.2));
-  const panelMat = track(new MeshBasicMaterial({ color: '#fff8e7', side: DoubleSide }));
+  // 6 warm-white overhead LED stadium light banks + 2 central softbox key strips
+  const panelGeo = track(new PlaneGeometry(3.4, 4.4));
+  const panelMat = track(new MeshBasicMaterial({ color: '#fffdf4', side: DoubleSide }));
   for (const x of [-5.2, 5.2]) {
     for (const z of [-6.0, 0, 6.0]) {
       const p = new Mesh(panelGeo, panelMat);
@@ -107,10 +107,15 @@ function createArenaEnvironment(renderer: WebGLRenderer): ReturnType<PMREMGenera
       envScene.add(p);
     }
   }
+  const centerStripGeo = track(new PlaneGeometry(1.8, 12.0));
+  const centerStrip = new Mesh(centerStripGeo, panelMat);
+  centerStrip.rotation.x = Math.PI / 2;
+  centerStrip.position.set(0, 9.8, 0);
+  envScene.add(centerStrip);
 
   // Cool cyan & emerald perimeter LED reflection bands
-  const bandGeo = track(new PlaneGeometry(26, 1.2));
-  const cyanMat = track(new MeshBasicMaterial({ color: '#0ea5e9', side: DoubleSide }));
+  const bandGeo = track(new PlaneGeometry(26, 1.35));
+  const cyanMat = track(new MeshBasicMaterial({ color: '#38bdf8', side: DoubleSide }));
   const emeraldMat = track(new MeshBasicMaterial({ color: '#10b981', side: DoubleSide }));
   const farBand = new Mesh(bandGeo, cyanMat);
   farBand.position.set(0, 0.5, -14);
@@ -175,17 +180,26 @@ function createCourtMatMaps(anisotropy: number): {
     }
   }
 
-  // Subtle base roughness (approx 0.68 -> 173/255)
-  rCtx.fillStyle = 'rgb(174,174,174)';
+  // Subtle base roughness (approx 0.64 -> 163/255)
+  rCtx.fillStyle = 'rgb(163,163,163)';
   rCtx.fillRect(0, 0, size, size);
 
-  // Subtle center-court polished footwork sheen (slightly lower roughness ~0.44 -> 112/255)
-  const sheenGrad = rCtx.createRadialGradient(size * 0.5, size * 0.5, size * 0.08, size * 0.5, size * 0.5, size * 0.48);
-  sheenGrad.addColorStop(0, 'rgba(108,108,108,0.68)');
-  sheenGrad.addColorStop(0.55, 'rgba(136,136,136,0.36)');
-  sheenGrad.addColorStop(1, 'rgba(182,182,182,0)');
+  // Higher-contrast center-court polished footwork sheen bands (roughness ~0.30-0.36 -> 78-92/255)
+  const sheenGrad = rCtx.createRadialGradient(size * 0.5, size * 0.5, size * 0.05, size * 0.5, size * 0.5, size * 0.48);
+  sheenGrad.addColorStop(0, 'rgba(78,78,78,0.84)');
+  sheenGrad.addColorStop(0.50, 'rgba(104,104,104,0.52)');
+  sheenGrad.addColorStop(1, 'rgba(176,176,176,0)');
   rCtx.fillStyle = sheenGrad;
   rCtx.fillRect(0, 0, size, size);
+
+  // Matte footwork grip zones near service boxes & net corners for realistic PVC wear contrast
+  for (const [gx, gy] of [[0.32, 0.25], [0.68, 0.25], [0.32, 0.75], [0.68, 0.75]]) {
+    const wear = rCtx.createRadialGradient(size * gx, size * gy, size * 0.02, size * gx, size * gy, size * 0.16);
+    wear.addColorStop(0, 'rgba(182,182,182,0.55)');
+    wear.addColorStop(1, 'rgba(163,163,163,0)');
+    rCtx.fillStyle = wear;
+    rCtx.fillRect(0, 0, size, size);
+  }
 
   // Neutral mid-gray bump base
   bCtx.fillStyle = 'rgb(128,128,128)';
@@ -256,13 +270,39 @@ function createApronTexture(anisotropy: number): CanvasTexture {
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Crisp subtle COURT 1 lettering near far apron edge
+  // Diagonal tournament graphic chevrons along outer apron edges
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+  for (let i = 0; i < 6; i++) {
+    const y = 140 + i * 150;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(54, y + 36);
+    ctx.lineTo(54, y + 72);
+    ctx.lineTo(0, y + 36);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(w, y);
+    ctx.lineTo(w - 54, y + 36);
+    ctx.lineTo(w - 54, y + 72);
+    ctx.lineTo(w, y + 36);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Crisp subtle COURT 1 lettering near BOTH far and near apron edges
   ctx.save();
-  ctx.fillStyle = 'rgba(224, 242, 254, 0.22)';
-  ctx.font = '800 32px system-ui, -apple-system, sans-serif';
+  ctx.fillStyle = 'rgba(224, 242, 254, 0.28)';
+  ctx.font = '800 30px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('COURT 1  ·  RALLYKINETICS OPEN', w / 2, h * 0.045);
+  ctx.fillText('COURT 1  ·  WORLD TOUR SUPER 1000', w / 2, h * 0.044);
+  ctx.fillText('COURT 1  ·  RALLYKINETICS OPEN', w / 2, h * 0.956);
+  ctx.fillStyle = 'rgba(52, 211, 153, 0.28)';
+  ctx.font = '900 44px system-ui, -apple-system, sans-serif';
+  ctx.fillText('01', 90, h * 0.06);
+  ctx.fillText('01', w - 90, h * 0.94);
   ctx.restore();
 
   const tex = new CanvasTexture(canvas);
@@ -283,9 +323,9 @@ function createNetTexture(anisotropy: number): CanvasTexture {
   const cells = 10;
   const step = size / cells;
 
-  // Outer braided cord silhouette (subtle charcoal-silver for high contrast vs shuttle)
-  ctx.strokeStyle = 'rgba(225, 232, 240, 0.62)';
-  ctx.lineWidth = 3.2;
+  // Outer dark braided nylon cord (high contrast dark mesh makes white shuttlecock pop crisply)
+  ctx.strokeStyle = 'rgba(18, 24, 34, 0.72)';
+  ctx.lineWidth = 3.8;
   for (let i = 0; i <= cells; i++) {
     const p = i * step;
     ctx.beginPath();
@@ -299,9 +339,9 @@ function createNetTexture(anisotropy: number): CanvasTexture {
     ctx.stroke();
   }
 
-  // Inner subtle dark core line giving realistic woven thread depth
-  ctx.strokeStyle = 'rgba(42, 54, 68, 0.45)';
-  ctx.lineWidth = 1.4;
+  // Subtle metallic highlight thread inside the cord
+  ctx.strokeStyle = 'rgba(203, 213, 225, 0.28)';
+  ctx.lineWidth = 1.1;
   for (let i = 0; i <= cells; i++) {
     const p = i * step;
     ctx.beginPath();
@@ -510,25 +550,25 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   scene.add(group);
 
   // === 1. Broadcast Super 1000 Lighting Rig ===
-  const hemi = new HemisphereLight('#bfe0ff', '#0c1f1a', 0.42);
+  const hemi = new HemisphereLight('#c8e4ff', '#0e241d', 0.46);
   scene.add(hemi);
 
-  const ambient = new AmbientLight('#cbd5e1', 0.12);
+  const ambient = new AmbientLight('#dbeafe', 0.14);
   scene.add(ambient);
 
-  const keyLight = new DirectionalLight('#fff8ec', 1.55);
+  const keyLight = new DirectionalLight('#fff8ec', 1.75);
   keyLight.position.set(4.2, 15.0, 5.8);
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(2048, 2048);
   keyLight.shadow.camera.near = 2;
   keyLight.shadow.camera.far = 36;
-  keyLight.shadow.camera.left = -9.5;
-  keyLight.shadow.camera.right = 9.5;
-  keyLight.shadow.camera.top = 11.5;
-  keyLight.shadow.camera.bottom = -11.5;
-  keyLight.shadow.bias = -0.0004;
-  keyLight.shadow.normalBias = 0.02;
-  keyLight.shadow.radius = 2.5;
+  keyLight.shadow.camera.left = -6.8;
+  keyLight.shadow.camera.right = 6.8;
+  keyLight.shadow.camera.top = 8.6;
+  keyLight.shadow.camera.bottom = -8.6;
+  keyLight.shadow.bias = -0.00035;
+  keyLight.shadow.normalBias = 0.018;
+  keyLight.shadow.radius = 2.2;
   scene.add(keyLight);
 
   // Two focused overhead stadium spotlight pools illuminating the green court center
@@ -537,7 +577,7 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
     { pos: [0, 10.6, -3.2] as const, target: [0, 0, -2.2] as const },
   ];
   for (const cfg of spotConfigs) {
-    const spot = new SpotLight('#fffdf7', 36, 28, 0.62, 0.78, 1.4);
+    const spot = new SpotLight('#fffdf7', 42, 28, 0.60, 0.78, 1.38);
     spot.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
     spot.target.position.set(cfg.target[0], cfg.target[1], cfg.target[2]);
     scene.add(spot);
@@ -545,12 +585,13 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   }
 
   // Crisp cool rim light sculpting athlete silhouettes against the dark stadium backdrop
-  const rimLight = new DirectionalLight('#60a5fa', 0.72);
+  const rimLight = new DirectionalLight('#60a5fa', 0.95);
   rimLight.position.set(-5.5, 7.8, -8.5);
   scene.add(rimLight);
 
-  const fillBounce = new DirectionalLight('#dbeafe', 0.28);
-  fillBounce.position.set(0.0, 9.5, 0.5);
+  // Warm front-top broadcast fill giving dark kits clear 3D form
+  const fillBounce = new DirectionalLight('#fff4e0', 0.36);
+  fillBounce.position.set(0.0, 9.0, 4.5);
   scene.add(fillBounce);
 
   // === 2. Overhead Truss Rig, Emissive Softboxes & Subtle Volumetric Cones ===
@@ -621,6 +662,16 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   apron.receiveShadow = true;
   group.add(apron);
 
+  // Matte dark-slate beveled edge backing frame under portable BWF PVC court roll
+  const matBevel = new Mesh(
+    new PlaneGeometry(COURT.MAT_WIDTH + 0.14, COURT.MAT_LENGTH + 0.14),
+    new MeshStandardMaterial({ color: '#08121f', roughness: 0.72, metalness: 0.08 })
+  );
+  matBevel.rotation.x = -Math.PI / 2;
+  matBevel.position.y = 0.0012;
+  matBevel.receiveShadow = true;
+  group.add(matBevel);
+
   const matMaps = createCourtMatMaps(anisotropy);
   const courtMat = new Mesh(
     new PlaneGeometry(COURT.MAT_WIDTH, COURT.MAT_LENGTH),
@@ -628,10 +679,10 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
       map: matMaps.map,
       roughnessMap: matMaps.roughnessMap,
       bumpMap: matMaps.bumpMap,
-      bumpScale: 0.004,
-      roughness: 1.0, // modulated by roughnessMap (0.42–0.74)
-      metalness: 0.03,
-      envMapIntensity: 0.92,
+      bumpScale: 0.0045,
+      roughness: 1.0, // modulated by roughnessMap (0.30–0.70)
+      metalness: 0.04,
+      envMapIntensity: 1.08,
     })
   );
   courtMat.rotation.x = -Math.PI / 2;
@@ -665,37 +716,70 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   addLineRect(group, 0, centerLineMidZ, lw, centerLineLen, lineMat);
   addLineRect(group, 0, -centerLineMidZ, lw, centerLineLen, lineMat);
 
-  // === 4. Detailed Net, Posts, Tension Winches & Side Tape Sleeves ===
-  const postMat = new MeshStandardMaterial({ color: '#334155', roughness: 0.28, metalness: 0.85, envMapIntensity: 1.1 });
+  // === 4. Detailed Net, Bottom Trim, Steel Top Cable & Competition Trolley Posts ===
+  const postMat = new MeshStandardMaterial({ color: '#475569', roughness: 0.25, metalness: 0.88, envMapIntensity: 1.25 });
+  const padMat = new MeshStandardMaterial({ color: '#0b1930', roughness: 0.52, metalness: 0.08 });
+  const padAccentMat = new MeshStandardMaterial({ color: '#10b981', roughness: 0.42, metalness: 0.12 });
   const baseMat = new MeshStandardMaterial({ color: '#0f172a', roughness: 0.42, metalness: 0.65 });
-  const chromeMat = new MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.22, metalness: 0.92, envMapIntensity: 1.2 });
+  const wheelMat = new MeshStandardMaterial({ color: '#090d14', roughness: 0.88, metalness: 0.05 });
+  const chromeMat = new MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.20, metalness: 0.94, envMapIntensity: 1.3 });
   for (const side of [-1, 1]) {
     const post = new Mesh(new CylinderGeometry(0.024, 0.026, COURT.NET_POST_HEIGHT, 16), postMat);
     post.position.set(side * COURT.NET_POST_X, COURT.NET_POST_HEIGHT / 2, 0);
     post.castShadow = true;
     group.add(post);
 
-    // Weighted competition base plate & upright brace
-    const base = new Mesh(new BoxGeometry(0.28, 0.06, 0.42), baseMat);
-    base.position.set(side * (COURT.NET_POST_X + 0.16), 0.03, 0);
+    // Padded lower tournament post sleeve + emerald collar
+    const postPad = new Mesh(new CylinderGeometry(0.038, 0.040, 0.72, 14), padMat);
+    postPad.position.set(side * COURT.NET_POST_X, 0.39, 0);
+    postPad.castShadow = true;
+    group.add(postPad);
+    const padBand = new Mesh(new CylinderGeometry(0.041, 0.041, 0.05, 14), padAccentMat);
+    padBand.position.set(side * COURT.NET_POST_X, 0.68, 0);
+    group.add(padBand);
+
+    // Weighted competition trolley base plate, chamfer block & rear caster wheels
+    const base = new Mesh(new BoxGeometry(0.32, 0.055, 0.46), baseMat);
+    base.position.set(side * (COURT.NET_POST_X + 0.18), 0.028, 0);
     base.castShadow = true;
     base.receiveShadow = true;
     group.add(base);
+    const trolleyTop = new Mesh(new BoxGeometry(0.18, 0.045, 0.34), postMat);
+    trolleyTop.position.set(side * (COURT.NET_POST_X + 0.12), 0.072, 0);
+    group.add(trolleyTop);
+    for (const wz of [-0.17, 0.17]) {
+      const wheel = new Mesh(new CylinderGeometry(0.032, 0.032, 0.026, 12), wheelMat);
+      wheel.rotation.x = Math.PI / 2;
+      wheel.position.set(side * (COURT.NET_POST_X + 0.31), 0.032, wz);
+      group.add(wheel);
+    }
 
-    // Chrome top cap & tension winch crank
+    // Chrome top cap, ratchet tension winch & handle crank
     const cap = new Mesh(new CylinderGeometry(0.028, 0.028, 0.04, 14), chromeMat);
     cap.position.set(side * COURT.NET_POST_X, COURT.NET_POST_HEIGHT + 0.015, 0);
     group.add(cap);
 
     const winch = new Mesh(new BoxGeometry(0.05, 0.10, 0.06), chromeMat);
-    winch.position.set(side * (COURT.NET_POST_X + 0.04), COURT.NET_POST_HEIGHT - 0.16, 0);
+    winch.position.set(side * (COURT.NET_POST_X + 0.045), COURT.NET_POST_HEIGHT - 0.16, 0);
     group.add(winch);
+    const crank = new Mesh(new BoxGeometry(0.014, 0.07, 0.014), chromeMat);
+    crank.position.set(side * (COURT.NET_POST_X + 0.08), COURT.NET_POST_HEIGHT - 0.19, 0.035);
+    group.add(crank);
 
     // White vertical side tape sleeve anchoring net edges
-    const sleeve = new Mesh(new BoxGeometry(0.042, COURT.NET_DEPTH + 0.02, 0.012), lineMat);
+    const sleeve = new Mesh(new BoxGeometry(0.044, COURT.NET_DEPTH + 0.02, 0.012), lineMat);
     sleeve.position.set(side * (COURT.NET_POST_X - 0.02), COURT.NET_POST_HEIGHT - COURT.NET_DEPTH / 2, 0);
     group.add(sleeve);
   }
+
+  // Thin white bottom trim ribbon & top steel tension cable across full net width
+  const bottomTrim = new Mesh(new BoxGeometry(COURT.DOUBLES_WIDTH, 0.022, 0.008), lineMat);
+  bottomTrim.position.set(0, COURT.NET_CENTER_HEIGHT - COURT.NET_DEPTH + 0.01, 0);
+  group.add(bottomTrim);
+  const topCable = new Mesh(new CylinderGeometry(0.004, 0.004, COURT.NET_POST_X * 2, 8), chromeMat);
+  topCable.rotation.z = Math.PI / 2;
+  topCable.position.set(0, COURT.NET_CENTER_HEIGHT + 0.008, 0);
+  group.add(topCable);
 
   const segX = 36;
   const segY = 4;
@@ -813,14 +897,38 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   backdropWall.position.set(0, 2.7, -11.4);
   group.add(backdropWall);
 
+  // Architectural vertical light pillars framing the far broadcast stage (unobstructed typography; color flips End A / End B!)
+  const pillarMat = new MeshStandardMaterial({ color: '#0a1220', roughness: 0.42, metalness: 0.72 });
+  const pillarAccentMat = new MeshBasicMaterial({ color: '#38bdf8' });
+  for (const px of [-10.8, -8.9, 8.9, 10.8]) {
+    const pillar = new Mesh(new BoxGeometry(0.32, 4.8, 0.28), pillarMat);
+    pillar.position.set(px, 2.4, -11.15);
+    group.add(pillar);
+    const strip = new Mesh(new BoxGeometry(0.055, 4.5, 0.04), pillarAccentMat);
+    strip.position.set(px, 2.4, -10.99);
+    group.add(strip);
+  }
+
+  // High suspended Arena Jumbotron / Scoreboard Ribbon well above shuttle flight path
+  const jumboTex = createLabelPanelTexture('WORLD TOUR · SHOW COURT 1', '#061224', '#f8fafc', '#38bdf8');
+  const jumboFrame = new Mesh(
+    new BoxGeometry(9.6, 0.78, 0.42),
+    new MeshStandardMaterial({ color: '#0b1525', roughness: 0.35, metalness: 0.8 })
+  );
+  jumboFrame.position.set(0, 6.28, -14.0);
+  group.add(jumboFrame);
+  const jumboFace = new Mesh(new PlaneGeometry(9.2, 0.66), new MeshBasicMaterial({ map: jumboTex }));
+  jumboFace.position.set(0, 6.28, -13.78);
+  group.add(jumboFace);
+
   // Orientation group rotates 180° around Y on BWF side-switch so umpire/service judge chairs swap sides authentically
   const orientationGroup = new Group();
   group.add(orientationGroup);
   let courtEndsSwapped = false;
 
-  // === 6. Pro Courtside Furniture: Umpire Chair, Service Judge & Gear Boxes ===
-  const chairMetalMat = new MeshStandardMaterial({ color: '#475569', roughness: 0.30, metalness: 0.80 });
-  const chairSeatMat = new MeshStandardMaterial({ color: '#0f172a', roughness: 0.55 });
+  // === 6. Pro Courtside Furniture: Umpire Chair, Service Judge, Towel Bins, Line Chairs & TV Camera ===
+  const chairMetalMat = new MeshStandardMaterial({ color: '#64748b', roughness: 0.28, metalness: 0.84, envMapIntensity: 1.2 });
+  const chairSeatMat = new MeshStandardMaterial({ color: '#111827', roughness: 0.50, metalness: 0.08 });
   const umpireChair = new Group();
   umpireChair.position.set(-3.88, 0, 0);
   for (const lx of [-0.26, 0.26]) {
@@ -831,34 +939,43 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
       umpireChair.add(leg);
     }
   }
-  // Ladder rungs
+  // Crossbars & non-slip ladder treads
   for (const ry of [0.38, 0.74, 1.10, 1.44]) {
-    const rung = new Mesh(new BoxGeometry(0.52, 0.028, 0.04), chromeMat);
+    const rung = new Mesh(new BoxGeometry(0.52, 0.026, 0.055), chromeMat);
     rung.position.set(0, ry, 0.26);
     umpireChair.add(rung);
+    if (ry < 1.3) {
+      const backBar = new Mesh(new BoxGeometry(0.52, 0.022, 0.022), chairMetalMat);
+      backBar.position.set(0, ry, -0.26);
+      umpireChair.add(backBar);
+    }
   }
-  // BWF front apron skirt panel
-  const apronPanel = new Mesh(
-    new PlaneGeometry(0.56, 0.92),
-    new MeshStandardMaterial({
-      map: createLabelPanelTexture('UMPIRE', '#071b30', '#e0f2fe', '#10b981'),
-      roughness: 0.65,
-      side: DoubleSide,
-    })
-  );
+  // BWF front & side tournament skirt panels
+  const apronTexPanel = createLabelPanelTexture('UMPIRE', '#071b30', '#e0f2fe', '#10b981');
+  const apronMatPanel = new MeshStandardMaterial({ map: apronTexPanel, roughness: 0.62, side: DoubleSide });
+  const apronPanel = new Mesh(new PlaneGeometry(0.56, 0.92), apronMatPanel);
   apronPanel.rotation.y = Math.PI / 2;
   apronPanel.position.set(0.285, 1.02, 0);
   umpireChair.add(apronPanel);
+  const sideSkirt = new Mesh(new PlaneGeometry(0.52, 0.92), apronMatPanel);
+  sideSkirt.position.set(0, 1.02, -0.285);
+  umpireChair.add(sideSkirt);
 
   const seat = new Mesh(new BoxGeometry(0.62, 0.08, 0.56), chairSeatMat);
   seat.position.set(0, 1.65, 0);
   seat.castShadow = true;
   umpireChair.add(seat);
-  const backrest = new Mesh(new BoxGeometry(0.10, 0.50, 0.56), chairSeatMat);
-  backrest.position.set(-0.28, 1.93, 0);
+  const backrest = new Mesh(new BoxGeometry(0.10, 0.52, 0.56), chairSeatMat);
+  backrest.position.set(-0.28, 1.94, 0);
   umpireChair.add(backrest);
-  // Side umpire scoring tablet desk
-  const desk = new Mesh(new BoxGeometry(0.28, 0.03, 0.34), chairMetalMat);
+  // Armrests
+  for (const az of [-0.27, 0.27]) {
+    const arm = new Mesh(new BoxGeometry(0.46, 0.04, 0.06), chairSeatMat);
+    arm.position.set(-0.02, 1.84, az);
+    umpireChair.add(arm);
+  }
+  // Side umpire scoring tablet desk + slender gooseneck microphone
+  const desk = new Mesh(new BoxGeometry(0.28, 0.03, 0.36), chairMetalMat);
   desk.position.set(0.26, 1.88, 0.14);
   umpireChair.add(desk);
   const tabletScreen = new Mesh(
@@ -867,9 +984,16 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   );
   tabletScreen.position.set(0.26, 1.90, 0.14);
   umpireChair.add(tabletScreen);
+  const micStem = new Mesh(new CylinderGeometry(0.006, 0.008, 0.28, 6), chromeMat);
+  micStem.position.set(0.32, 2.02, 0.02);
+  micStem.rotation.z = 0.24;
+  umpireChair.add(micStem);
+  const micHead = new Mesh(new SphereGeometry(0.018, 8, 6), chairSeatMat);
+  micHead.position.set(0.28, 2.15, 0.02);
+  umpireChair.add(micHead);
   orientationGroup.add(umpireChair);
 
-  // Service Judge Chair + official 1.15m acrylic height gauge
+  // Service Judge Chair + official 1.15m acrylic height gauge + upright 3-tube shuttle caddy
   const svcChair = new Group();
   svcChair.position.set(3.88, 0, 0);
   const svcSeat = new Mesh(new BoxGeometry(0.46, 0.07, 0.44), chairSeatMat);
@@ -891,28 +1015,54 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   svcChair.add(gaugePost);
   const gaugeBar = new Mesh(
     new BoxGeometry(0.02, 0.04, 0.28),
-    new MeshStandardMaterial({ color: '#38bdf8', transparent: true, opacity: 0.72, roughness: 0.15 })
+    new MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.45, transparent: true, opacity: 0.80, roughness: 0.15 })
   );
   gaugeBar.position.set(-0.38, 1.15, 0.22);
   svcChair.add(gaugeBar);
+  const tubeMat = new MeshStandardMaterial({ color: '#0284c7', roughness: 0.30, metalness: 0.25 });
+  const capGoldMat = new MeshStandardMaterial({ color: '#fbbf24', roughness: 0.32, metalness: 0.6 });
+  for (let ti = 0; ti < 3; ti++) {
+    const caddyTube = new Mesh(new CylinderGeometry(0.036, 0.036, 0.42, 10), tubeMat);
+    caddyTube.position.set(0.18 + (ti - 1) * 0.082, 0.21, -0.34);
+    svcChair.add(caddyTube);
+    const tCap = new Mesh(new CylinderGeometry(0.038, 0.038, 0.035, 10), capGoldMat);
+    tCap.position.set(0.18 + (ti - 1) * 0.082, 0.43, -0.34);
+    svcChair.add(tCap);
+  }
   orientationGroup.add(svcChair);
 
-  // Sideline BWF equipment boxes, stacked shuttle tubes & water bottles
-  const boxTex = createLabelPanelTexture('COURT 1', '#0f172a', '#f8fafc', '#0ea5e9');
-  const boxSideMat = new MeshStandardMaterial({ map: boxTex, roughness: 0.55 });
-  const boxDarkMat = new MeshStandardMaterial({ color: '#111827', roughness: 0.65 });
-  const tubeMat = new MeshStandardMaterial({ color: '#0284c7', roughness: 0.32, metalness: 0.2 });
-  const bottleMat = new MeshStandardMaterial({ color: '#10b981', roughness: 0.25 });
+  // Open-top courtside player gear bins with folded towels, tapered sports bottles & spare racket handles
+  const boxTexCyan = createLabelPanelTexture('COURT 1', '#0f172a', '#f8fafc', '#0ea5e9');
+  const boxTexRed = createLabelPanelTexture('COURT 1', '#0f172a', '#f8fafc', '#ef4444');
+  const boxSideCyan = new MeshStandardMaterial({ map: boxTexCyan, roughness: 0.52 });
+  const boxSideRed = new MeshStandardMaterial({ map: boxTexRed, roughness: 0.52 });
+  const boxDarkMat = new MeshStandardMaterial({ color: '#111827', roughness: 0.62 });
+  const towelMat = new MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.92 });
+  const bottleMat = new MeshStandardMaterial({ color: '#10b981', roughness: 0.24 });
+  const bottleCapMat = new MeshStandardMaterial({ color: '#0f172a', roughness: 0.4 });
   for (const side of [-1, 1]) {
+    const sideMat = side < 0 ? boxSideCyan : boxSideRed;
     for (const z of [-2.85, 2.85]) {
       const gearBox = new Mesh(
-        new BoxGeometry(0.46, 0.44, 1.25),
-        [boxSideMat, boxSideMat, boxDarkMat, boxDarkMat, boxDarkMat, boxDarkMat]
+        new BoxGeometry(0.46, 0.42, 1.25),
+        [sideMat, sideMat, boxDarkMat, boxDarkMat, boxDarkMat, boxDarkMat]
       );
-      gearBox.position.set(side * 4.98, 0.22, z);
+      gearBox.position.set(side * 4.98, 0.21, z);
       gearBox.castShadow = true;
       gearBox.receiveShadow = true;
       orientationGroup.add(gearBox);
+
+      // Folded white cotton towel resting cleanly atop gear box
+      const towel = new Mesh(new BoxGeometry(0.28, 0.055, 0.34), towelMat);
+      towel.position.set(side * 4.96, 0.448, z - 0.26);
+      towel.rotation.y = side * 0.14;
+      orientationGroup.add(towel);
+
+      // Spare racket handle poking upright at slight angle
+      const spareGrip = new Mesh(new CylinderGeometry(0.014, 0.016, 0.24, 8), bottleCapMat);
+      spareGrip.position.set(side * 4.94, 0.51, z + 0.36);
+      spareGrip.rotation.z = side * -0.28;
+      orientationGroup.add(spareGrip);
     }
     const tube = new Mesh(new CylinderGeometry(0.04, 0.04, 0.46, 10), tubeMat);
     tube.position.set(side * 4.92, 0.23, -1.9);
@@ -920,10 +1070,74 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
     const tube2 = new Mesh(new CylinderGeometry(0.04, 0.04, 0.46, 10), tubeMat);
     tube2.position.set(side * 4.82, 0.23, -1.82);
     orientationGroup.add(tube2);
-    const bottle = new Mesh(new CylinderGeometry(0.032, 0.032, 0.22, 8), bottleMat);
-    bottle.position.set(side * 4.92, 0.55, 2.6);
-    orientationGroup.add(bottle);
+    // Two tapered sports bottles with dark sport caps
+    for (const bz of [2.52, 2.66]) {
+      const bottle = new Mesh(new CylinderGeometry(0.024, 0.032, 0.22, 8), bottleMat);
+      bottle.position.set(side * 4.92, 0.53, bz);
+      orientationGroup.add(bottle);
+      const bCap = new Mesh(new CylinderGeometry(0.018, 0.022, 0.035, 8), bottleCapMat);
+      bCap.position.set(side * 4.92, 0.655, bz);
+      orientationGroup.add(bCap);
+    }
   }
+
+  // 4 matte-charcoal Line Judge Chairs positioned cleanly on outer apron corners
+  for (const [lx, lz, yaw] of [
+    [-4.32, -6.55, 0],
+    [4.32, -6.55, 0],
+    [-4.32, 6.55, Math.PI],
+    [4.32, 6.55, Math.PI],
+  ] as const) {
+    const lj = new Group();
+    lj.position.set(lx, 0, lz);
+    lj.rotation.y = yaw;
+    const ljSeat = new Mesh(new BoxGeometry(0.38, 0.05, 0.36), chairSeatMat);
+    ljSeat.position.set(0, 0.42, 0);
+    lj.add(ljSeat);
+    const ljBack = new Mesh(new BoxGeometry(0.36, 0.30, 0.045), chairSeatMat);
+    ljBack.position.set(0, 0.59, -0.16);
+    lj.add(ljBack);
+    for (const sx of [-0.15, 0.15]) {
+      for (const sz of [-0.14, 0.14]) {
+        const leg = new Mesh(new CylinderGeometry(0.014, 0.014, 0.42, 6), chairMetalMat);
+        leg.position.set(sx, 0.21, sz);
+        lj.add(leg);
+      }
+    }
+    orientationGroup.add(lj);
+  }
+
+  // Broadcast TV Camera on Tripod at far-right courtside corner
+  const tvCam = new Group();
+  tvCam.position.set(4.85, 0, -7.85);
+  tvCam.rotation.y = -0.58;
+  const tripodMat = new MeshStandardMaterial({ color: '#111827', roughness: 0.48, metalness: 0.65 });
+  for (let i = 0; i < 3; i++) {
+    const ang = (i / 3) * Math.PI * 2 + 0.35;
+    const leg = new Mesh(new CylinderGeometry(0.018, 0.012, 1.38, 8), tripodMat);
+    leg.position.set(Math.sin(ang) * 0.24, 0.62, Math.cos(ang) * 0.24);
+    leg.rotation.z = Math.sin(ang) * 0.32;
+    leg.rotation.x = -Math.cos(ang) * 0.32;
+    tvCam.add(leg);
+  }
+  const camBody = new Mesh(new BoxGeometry(0.24, 0.20, 0.38), tripodMat);
+  camBody.position.set(0, 1.32, 0);
+  tvCam.add(camBody);
+  const camLens = new Mesh(new CylinderGeometry(0.072, 0.062, 0.24, 14), chairMetalMat);
+  camLens.rotation.x = Math.PI / 2;
+  camLens.position.set(0, 1.32, 0.28);
+  tvCam.add(camLens);
+  const lensGlass = new Mesh(
+    new CylinderGeometry(0.056, 0.056, 0.02, 12),
+    new MeshStandardMaterial({ color: '#0ea5e9', roughness: 0.1, metalness: 0.9 })
+  );
+  lensGlass.rotation.x = Math.PI / 2;
+  lensGlass.position.set(0, 1.32, 0.40);
+  tvCam.add(lensGlass);
+  const tallyLed = new Mesh(new BoxGeometry(0.04, 0.025, 0.02), new MeshBasicMaterial({ color: '#ef4444' }));
+  tallyLed.position.set(0, 1.44, 0.14);
+  tvCam.add(tallyLed);
+  orientationGroup.add(tvCam);
 
   // === 7. 5-Tier Stadium Bowl + Instanced Spectators (2 Draw Calls) & Camera Flashes ===
   const tierMat = new MeshStandardMaterial({ color: '#09101d', roughness: 0.85, metalness: 0.1 });
@@ -1019,6 +1233,44 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   if (headInst.instanceColor) headInst.instanceColor.needsUpdate = true;
   group.add(torsoInst);
   group.add(headInst);
+
+  // 2nd-Tier Balcony Scrolling LED Fascia Ribbon (adds true stadium bowl depth!)
+  const balconyRibbonTex = bannerTex.clone();
+  balconyRibbonTex.needsUpdate = true;
+  balconyRibbonTex.repeat.set(2, 1);
+  const balconyRibbonMat = new MeshBasicMaterial({ map: balconyRibbonTex, transparent: true, opacity: 0.78 });
+  for (const side of [-1, 1]) {
+    const sideRibbon = new Mesh(new PlaneGeometry(31.0, 0.42), balconyRibbonMat);
+    sideRibbon.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
+    sideRibbon.position.set(side * 11.6, 2.62, 0);
+    group.add(sideRibbon);
+  }
+  const farRibbon = new Mesh(new PlaneGeometry(27.0, 0.44), balconyRibbonMat);
+  farRibbon.position.set(0, 2.62, -13.8);
+  group.add(farRibbon);
+
+  // Subtle warm-amber stadium aisle step lights (1 InstancedMesh draw call)
+  const stepLightGeo = new BoxGeometry(0.24, 0.05, 0.14);
+  const stepLightMat = new MeshBasicMaterial({ color: '#f59e0b', transparent: true, opacity: 0.65 });
+  const stepInst = new InstancedMesh(stepLightGeo, stepLightMat, 40);
+  let stepIdx = 0;
+  for (let i = 0; i < 5; i++) {
+    const h = 0.75 + i * 0.92;
+    const distX = 10.6 + i * 1.95;
+    const distZ = 12.8 + i * 1.95;
+    for (const sx of [-1, 1]) {
+      for (const zOff of [-6.0, 6.0]) {
+        tmpMat.makeTranslation(sx * (distX - 0.92), h + 0.46, zOff);
+        stepInst.setMatrixAt(stepIdx++, tmpMat);
+      }
+      tmpMat.makeTranslation(sx * 7.2, h + 0.46, -(distZ - 0.92));
+      stepInst.setMatrixAt(stepIdx++, tmpMat);
+      tmpMat.makeTranslation(sx * 7.2, h + 0.46, distZ - 0.92);
+      stepInst.setMatrixAt(stepIdx++, tmpMat);
+    }
+  }
+  stepInst.instanceMatrix.needsUpdate = true;
+  group.add(stepInst);
 
   // Subtle upper-stand camera flash twinkles (24 points, 1 draw call)
   const flashCount = 24;
@@ -1184,8 +1436,9 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
       rippleAmp = Math.max(0.25, Math.min(1.4, strength));
     },
     updateArena(dt: number) {
-      // Smooth continuous LED perimeter banner scroll
+      // Smooth continuous LED perimeter banner & 2nd-tier balcony ribbon scroll
       bannerTex.offset.x = (bannerTex.offset.x + dt * 0.028) % 1;
+      balconyRibbonTex.offset.x = (balconyRibbonTex.offset.x - dt * 0.014 + 1) % 1;
 
       // Damped travelling wave ripple across braided net & white top tape
       if (rippleAmp > 0.002) {
@@ -1271,6 +1524,7 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
       rimLight.position.x = swapped ? 5.5 : -5.5;
       backdropWallMat.map = swapped ? backdropTexB : backdropTexA;
       backdropWallMat.needsUpdate = true;
+      pillarAccentMat.color.set(swapped ? '#f59e0b' : '#38bdf8');
     },
     isCourtEndsSwapped() {
       return courtEndsSwapped;

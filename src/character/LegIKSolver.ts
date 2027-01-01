@@ -54,6 +54,13 @@ const _qShinWorld = new Quaternion();
 const _qFootWorld = new Quaternion();
 const _footEuler = new Euler();
 
+function shortestAngleDiff(from: number, to: number): number {
+  let d = (to - from) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
 /**
  * Exact analytical 2-bone leg IK solver with 3-DOF ground-leveled ankle orientation.
  * Operates strictly in hips-local space so hips yaw/pitch/roll work seamlessly.
@@ -144,13 +151,20 @@ export function solveTwoBoneLegIK(
 
   const hipQuat = new Quaternion().setFromRotationMatrix(_basis);
 
-  // Compute 3-DOF ground-leveled ankle quaternion matching exact foot world yaw & pitch
+  // Compute 3-DOF ground-leveled ankle quaternion clamped to anatomical athletic limits
+  // so running reversals or wide pivots never twist or roll shoes sideways
+  const safeFootYaw = clampedYaw + MathUtils.clamp(shortestAngleDiff(clampedYaw, target.footYaw), -0.24, 0.24);
   _qKnee.setFromAxisAngle(_xWorld, -kneeFlex);
   _qShinWorld.copy(hipsWorldQuat).multiply(hipQuat).multiply(_qKnee);
-  _footEuler.set(target.footPitch, target.footYaw, 0, 'YXZ');
+  _footEuler.set(target.footPitch, safeFootYaw, 0, 'YXZ');
   _qFootWorld.setFromEuler(_footEuler);
 
   const ankleQuat = _qShinWorld.clone().invert().multiply(_qFootWorld);
+  _footEuler.setFromQuaternion(ankleQuat, 'YXZ');
+  _footEuler.x = MathUtils.clamp(_footEuler.x, -0.72, 0.58);
+  _footEuler.y = MathUtils.clamp(_footEuler.y, -0.24, 0.24);
+  _footEuler.z = MathUtils.clamp(_footEuler.z, -0.38, 0.38);
+  ankleQuat.setFromEuler(_footEuler);
 
   return { hipQuat, kneeFlex, ankleQuat };
 }

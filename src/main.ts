@@ -41,7 +41,7 @@ renderer.setSize(initialVp.width, initialVp.height);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = PCFSoftShadowMap;
 renderer.toneMapping = ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.12;
+renderer.toneMappingExposure = 1.18;
 appEl.appendChild(renderer.domElement);
 
 const scene = new Scene();
