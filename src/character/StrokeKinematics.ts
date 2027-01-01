@@ -665,15 +665,15 @@ const bhOverheadElbowLead = makePose({
 
 const bhOverheadImpact = makePose({
   hipOffsetY: 0.02,
-  hipsRot: [-0.04, 1.05, 0],
-  spineRot: [-0.04, 0.14, 0.04],
-  chestRot: [0.02, 0.10, 0.04],
-  headRot: [0.34, -0.95, 0],
-  // Reaching UP & LEFT (-X) on true backhand overhead side + supination snap!
-  rShoulderRot: [2.52, 0.22, 0.35],
+  hipsRot: [-0.04, 1.18, 0],
+  spineRot: [-0.05, 0.16, 0.06],
+  chestRot: [0.02, 0.12, 0.05],
+  headRot: [0.34, -1.04, 0],
+  // Reaching UP & LEFT (-X) clearly on backhand overhead side + sharp supination snap!
+  rShoulderRot: [2.50, 0.24, 0.42],
   rElbowFlex: 0.18,
-  rForearmTwist: -0.75,
-  rWristRot: [-0.12, 0, -0.18],
+  rForearmTwist: -0.92,
+  rWristRot: [-0.14, 0, -0.20],
   lShoulderRot: [0.15, -0.25, -0.82],
   lElbowFlex: 0.52,
   // Right racket leg lands & plants simultaneously at impact!
@@ -686,14 +686,14 @@ const bhOverheadImpact = makePose({
 
 const bhDropImpact = makePose({
   hipOffsetY: 0.0,
-  hipsRot: [-0.04, 1.05, 0],
-  spineRot: [-0.04, 0.14, 0.04],
-  chestRot: [0.02, 0.10, 0.04],
-  headRot: [0.34, -0.95, 0],
+  hipsRot: [-0.04, 1.18, 0],
+  spineRot: [-0.05, 0.16, 0.06],
+  chestRot: [0.02, 0.12, 0.05],
+  headRot: [0.34, -1.04, 0],
   // Softer deceleration, slightly lower contact & restrained supination for controlled drop
-  rShoulderRot: [2.44, 0.22, 0.32],
+  rShoulderRot: [2.42, 0.22, 0.38],
   rElbowFlex: 0.24,
-  rForearmTwist: -0.52,
+  rForearmTwist: -0.58,
   rWristRot: [-0.10, 0.06, -0.18],
   lShoulderRot: [0.15, -0.25, -0.82],
   lElbowFlex: 0.52,
@@ -706,15 +706,15 @@ const bhDropImpact = makePose({
 
 const bhOverheadRecoilCheck = makePose({
   hipOffsetY: -0.08,
-  hipsRot: [-0.08, 1.02, 0],
-  spineRot: [-0.08, 0.16, 0.04],
-  chestRot: [-0.06, 0.08, 0.02],
-  headRot: [0.24, -0.78, 0],
-  // Classic BWF abrupt stop & recoil right after extension (NOT swinging down across body!)
-  rShoulderRot: [2.25, 0.12, -0.22],
-  rElbowFlex: 0.42,
-  rForearmTwist: -1.12,
-  rWristRot: [-0.08, 0, -0.16],
+  hipsRot: [-0.08, 1.26, 0],
+  spineRot: [-0.08, 0.18, 0.05],
+  chestRot: [-0.06, 0.10, 0.03],
+  headRot: [0.24, -0.88, 0],
+  // Classic BWF abrupt stop & elbow-back recoil right after extension (NOT swinging down across body!)
+  rShoulderRot: [2.18, 0.18, -0.18],
+  rElbowFlex: 0.58,
+  rForearmTwist: -1.18,
+  rWristRot: [-0.18, 0, -0.22],
   lShoulderRot: [0.32, -0.1, -0.58],
   lElbowFlex: 0.78,
   rHipRot: [0.32, 0.1, 0.18],
@@ -768,6 +768,22 @@ const fhDriveImpact = makePose({
   fingerSqueeze: 1.0,
 });
 
+const fhDriveFollow = makePose({
+  ...driveCrouchBase,
+  hipsRot: [-0.14, 0.18, 0],
+  spineRot: [-0.18, 0.14, 0.02],
+  chestRot: [-0.08, 0.10, 0.02],
+  headRot: [0.30, -0.16, 0],
+  // Fluid horizontal carry-through across mid-chest into quick recovery guard
+  rShoulderRot: [1.28, 0.46, -0.06],
+  rElbowFlex: 0.68,
+  rForearmTwist: 1.05,
+  rWristRot: [0.16, 0, -0.08],
+  lShoulderRot: [0.32, -0.18, -0.56],
+  lElbowFlex: 0.96,
+  fingerSqueeze: 0.25,
+});
+
 const bhDrivePrep = makePose({
   ...driveCrouchBase,
   hipsRot: [-0.14, 0.42, 0],
@@ -799,6 +815,22 @@ const bhDriveImpact = makePose({
   fingerSqueeze: 1.0,
 });
 
+const bhDriveFollow = makePose({
+  ...driveCrouchBase,
+  hipsRot: [-0.14, -0.08, 0],
+  spineRot: [-0.18, -0.06, 0.0],
+  chestRot: [-0.09, -0.04, 0.0],
+  headRot: [0.30, 0.06, 0],
+  // Crisp checked backhand follow-through (ready to fire next exchange immediately)
+  rShoulderRot: [1.58, -0.14, -0.52],
+  rElbowFlex: 0.48,
+  rForearmTwist: -1.18,
+  rWristRot: [-0.14, 0, -0.24],
+  lShoulderRot: [0.28, -0.20, -0.68],
+  lElbowFlex: 0.88,
+  fingerSqueeze: 0.25,
+});
+
 // ============================================================================
 // 6. FORECOURT DEEP RIGHT-LEG LUNGE — NET HAIRPIN (搓球) & LIFT (挑球)
 // ============================================================================
@@ -807,9 +839,9 @@ const lungeBase = {
   hipOffsetZ: -0.18,
   // Authentic hip-hinged torso over front right knee!
   hipsRot: [-0.16, 0.10, 0] as Vec3Tuple,
-  spineRot: [-0.12, -0.04, 0.02] as Vec3Tuple,
-  chestRot: [-0.06, -0.03, 0.02] as Vec3Tuple,
-  headRot: [0.34, 0, 0] as Vec3Tuple, // eyes level watching the net tape!
+  spineRot: [-0.17, -0.04, 0.02] as Vec3Tuple,
+  chestRot: [-0.09, -0.03, 0.02] as Vec3Tuple,
+  headRot: [0.40, 0, 0] as Vec3Tuple, // eyes level watching the net tape!
   // Sleek athletic right-leg lunge: front shin vertical over heel; trailing left leg extended cleanly
   rHipRot: [0.84, -0.04, 0.02] as Vec3Tuple,
   rKneeFlex: 0.94,
@@ -827,63 +859,65 @@ const fhNetPrep = makePose({
   ...lungeBase,
   rShoulderRot: [1.26, -0.12, 0.2],
   rElbowFlex: 0.42,
-  rForearmTwist: -0.35, // open under-shuttle face
-  rWristRot: [-0.36, 0, 0.12],
+  rForearmTwist: -0.40, // open under-shuttle face
+  rWristRot: [-0.42, 0, 0.12],
   fingerSqueeze: 0.0,
 });
 
 const fhNetImpact = makePose({
   ...lungeBase,
   hipsRot: [-0.16, -0.06, 0],
-  spineRot: [-0.12, -0.04, 0.0],
-  chestRot: [-0.06, -0.02, 0.0],
+  spineRot: [-0.17, -0.04, 0.0],
+  chestRot: [-0.09, -0.02, 0.0],
   rShoulderRot: [1.42, -0.16, 0.34],
   rElbowFlex: 0.22,
-  rForearmTwist: 0.18,
-  rWristRot: [-0.22, 0.10, 0.12],
+  rForearmTwist: 0.22,
+  rWristRot: [-0.20, 0.14, 0.12],
   fingerSqueeze: 0.32, // fine-motor finger touch!
 });
 
 const fhNetFollow = makePose({
   ...lungeBase,
-  rShoulderRot: [1.4, 0.08, 0.08],
-  rElbowFlex: 0.28,
-  rForearmTwist: 0.34,
-  rWristRot: [-0.28, 0.14, 0.12],
+  hipOffsetY: -0.14, // springy front-foot push-off initiating recovery
+  rShoulderRot: [1.40, 0.10, 0.08],
+  rElbowFlex: 0.30,
+  rForearmTwist: 0.42,
+  rWristRot: [-0.30, 0.18, 0.12],
   fingerSqueeze: 0.15,
 });
 
 const bhNetPrep = makePose({
   ...lungeBase,
   hipsRot: [-0.16, 0.38, 0],
-  spineRot: [-0.12, 0.2, 0.04],
-  chestRot: [-0.06, 0.16, 0.04],
+  spineRot: [-0.17, 0.2, 0.04],
+  chestRot: [-0.09, 0.16, 0.04],
   rShoulderRot: [1.26, 0.56, -0.14],
   rElbowFlex: 0.56,
-  rForearmTwist: 0.25,
-  rWristRot: [-0.34, 0, -0.06],
+  rForearmTwist: 0.30,
+  rWristRot: [-0.38, 0, -0.06],
   fingerSqueeze: 0.0,
 });
 
 const bhNetImpact = makePose({
   ...lungeBase,
   hipsRot: [-0.16, 0.3, 0],
-  spineRot: [-0.12, 0.14, 0.04],
-  chestRot: [-0.06, 0.1, 0.03],
+  spineRot: [-0.17, 0.14, 0.04],
+  chestRot: [-0.09, 0.1, 0.03],
   rShoulderRot: [1.44, 0.18, -0.20],
   rElbowFlex: 0.24,
-  rForearmTwist: -0.32, // delicate backhand brush across cork!
-  rWristRot: [-0.32, -0.1, -0.12],
+  rForearmTwist: -0.36, // delicate backhand brush across cork!
+  rWristRot: [-0.30, -0.14, -0.12],
   fingerSqueeze: 0.34,
 });
 
 const bhNetFollow = makePose({
   ...lungeBase,
+  hipOffsetY: -0.14, // springy front-foot push-off initiating recovery
   hipsRot: [-0.16, 0.26, 0],
-  rShoulderRot: [1.4, 0.12, -0.18],
-  rElbowFlex: 0.28,
-  rForearmTwist: -0.38,
-  rWristRot: [-0.26, -0.1, -0.1],
+  rShoulderRot: [1.40, 0.12, -0.18],
+  rElbowFlex: 0.30,
+  rForearmTwist: -0.46,
+  rWristRot: [-0.26, -0.14, -0.10],
   fingerSqueeze: 0.15,
 });
 
@@ -910,6 +944,19 @@ const fhLiftImpact = makePose({
   fingerSqueeze: 0.98,
 });
 
+const fhLiftFollow = makePose({
+  ...lungeBase,
+  hipOffsetY: -0.18,
+  hipsRot: [-0.12, 0.16, 0],
+  spineRot: [-0.10, 0.08, 0.0],
+  chestRot: [-0.05, 0.06, 0.0],
+  rShoulderRot: [2.05, 0.18, 0.08],
+  rElbowFlex: 0.52,
+  rForearmTwist: 0.92,
+  rWristRot: [0.18, 0, -0.04],
+  fingerSqueeze: 0.24,
+});
+
 const bhLiftPrep = makePose({
   ...lungeBase,
   hipsRot: [-0.16, 0.44, 0],
@@ -932,6 +979,19 @@ const bhLiftImpact = makePose({
   rForearmTwist: -0.95, // explosive thumb-grip supination lift!
   rWristRot: [0.06, 0, -0.16],
   fingerSqueeze: 0.98,
+});
+
+const bhLiftFollow = makePose({
+  ...lungeBase,
+  hipOffsetY: -0.18,
+  hipsRot: [-0.12, 0.08, 0],
+  spineRot: [-0.10, 0.04, 0.02],
+  chestRot: [-0.05, 0.02, 0.01],
+  rShoulderRot: [2.14, -0.06, -0.34],
+  rElbowFlex: 0.48,
+  rForearmTwist: -1.16,
+  rWristRot: [0.14, 0, -0.22],
+  fingerSqueeze: 0.24,
 });
 
 // ============================================================================
@@ -990,8 +1050,9 @@ const fhDiveSlide = makePose({
   rElbowFlex: 0.38,
   rForearmTwist: 0.55,
   rWristRot: [0.36, 0, 0.10],
-  lShoulderRot: [1.28, 0.10, -0.34],
-  lElbowFlex: 0.52,
+  lShoulderRot: [1.44, 0.12, -0.22],
+  lElbowFlex: 0.30,
+  lWristRot: [0.64, 0, 0],
   rHipRot: [0.65, 0, 0.22],
   rKneeFlex: 1.05,
   lHipRot: [0.42, 0, -0.18],
@@ -1013,10 +1074,10 @@ const fhDiveScramble = makePose({
   rWristRot: [0.12, 0, 0.06],
   lShoulderRot: [0.95, 0.18, -0.32],
   lElbowFlex: 0.96,
-  rHipRot: [0.88, -0.10, 0.14],
-  rKneeFlex: 1.18,
-  lHipRot: [0.62, 0.10, -0.14],
-  lKneeFlex: 0.98,
+  rHipRot: [0.96, -0.10, 0.14],
+  rKneeFlex: 1.24,
+  lHipRot: [0.70, 0.10, -0.14],
+  lKneeFlex: 1.04,
   fingerSqueeze: 0.1,
 });
 
@@ -1073,8 +1134,9 @@ const bhDiveSlide = makePose({
   rElbowFlex: 0.44,
   rForearmTwist: -0.52,
   rWristRot: [0.34, 0, -0.06],
-  lShoulderRot: [1.28, -0.16, -0.28],
-  lElbowFlex: 0.54,
+  lShoulderRot: [1.44, -0.14, -0.20],
+  lElbowFlex: 0.30,
+  lWristRot: [0.64, 0, 0],
   rHipRot: [0.46, 0, 0.18],
   rKneeFlex: 0.96,
   lHipRot: [0.66, 0, -0.22],
@@ -1096,10 +1158,10 @@ const bhDiveScramble = makePose({
   rWristRot: [0.12, 0, 0.06],
   lShoulderRot: [0.96, -0.16, -0.34],
   lElbowFlex: 0.96,
-  rHipRot: [0.64, -0.10, 0.14],
-  rKneeFlex: 0.98,
-  lHipRot: [0.88, 0.10, -0.14],
-  lKneeFlex: 1.18,
+  rHipRot: [0.72, -0.10, 0.14],
+  rKneeFlex: 1.04,
+  lHipRot: [0.96, 0.10, -0.14],
+  lKneeFlex: 1.24,
   fingerSqueeze: 0.1,
 });
 
@@ -1211,7 +1273,7 @@ export const STROKE_LIBRARY: Record<StrokeId, StrokeSpec> = {
       { u: 0.0, pose: READY_POSE },
       { u: 0.24, pose: fhDrivePrep, ease: 'smooth' },
       { u: 0.50, pose: fhDriveImpact, ease: 'whipIn' },
-      { u: 0.76, pose: fhDriveImpact, ease: 'snapOut' },
+      { u: 0.76, pose: fhDriveFollow, ease: 'snapOut' },
       { u: 1.0, pose: READY_POSE, ease: 'smooth' },
     ],
   },
@@ -1226,7 +1288,7 @@ export const STROKE_LIBRARY: Record<StrokeId, StrokeSpec> = {
       { u: 0.0, pose: READY_POSE },
       { u: 0.24, pose: bhDrivePrep, ease: 'smooth' },
       { u: 0.50, pose: bhDriveImpact, ease: 'whipIn' },
-      { u: 0.76, pose: bhDriveImpact, ease: 'snapOut' },
+      { u: 0.76, pose: bhDriveFollow, ease: 'snapOut' },
       { u: 1.0, pose: READY_POSE, ease: 'smooth' },
     ],
   },
@@ -1271,7 +1333,7 @@ export const STROKE_LIBRARY: Record<StrokeId, StrokeSpec> = {
       { u: 0.0, pose: READY_POSE },
       { u: 0.26, pose: fhLiftPrep, ease: 'smooth' },
       { u: 0.52, pose: fhLiftImpact, ease: 'whipIn' },
-      { u: 0.76, pose: fhLiftImpact, ease: 'snapOut' },
+      { u: 0.76, pose: fhLiftFollow, ease: 'snapOut' },
       { u: 1.0, pose: READY_POSE, ease: 'smooth' },
     ],
   },
@@ -1286,7 +1348,7 @@ export const STROKE_LIBRARY: Record<StrokeId, StrokeSpec> = {
       { u: 0.0, pose: READY_POSE },
       { u: 0.26, pose: bhLiftPrep, ease: 'smooth' },
       { u: 0.52, pose: bhLiftImpact, ease: 'whipIn' },
-      { u: 0.76, pose: bhLiftImpact, ease: 'snapOut' },
+      { u: 0.76, pose: bhLiftFollow, ease: 'snapOut' },
       { u: 1.0, pose: READY_POSE, ease: 'smooth' },
     ],
   },

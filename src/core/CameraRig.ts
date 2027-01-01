@@ -58,7 +58,7 @@ export class CameraRig {
       this.lastPointerY = e.clientY;
       if (this.replayActive) {
         this.replayAz -= dx * 0.009;
-        this.replayEl = MathUtils.clamp(this.replayEl + dy * 0.007, -0.12, 1.42);
+        this.replayEl = MathUtils.clamp(this.replayEl + dy * 0.007, 0.04, 1.42);
       } else if (this.mode === 'biomechanics') {
         this.orbitYaw -= dx * 0.008;
         this.orbitPitch = MathUtils.clamp(this.orbitPitch + dy * 0.006, -0.35, 0.95);
@@ -114,7 +114,7 @@ export class CameraRig {
 
   public setReplayOrbit(az?: number, el?: number, dist?: number): void {
     if (az !== undefined) this.replayAz = az;
-    if (el !== undefined) this.replayEl = MathUtils.clamp(el, -0.12, 1.42);
+    if (el !== undefined) this.replayEl = MathUtils.clamp(el, 0.04, 1.42);
     if (dist !== undefined) this.replayDist = MathUtils.clamp(dist, 1.45, 9.5);
   }
 
@@ -249,7 +249,7 @@ export class CameraRig {
     const cosEl = Math.cos(this.replayEl);
     this.desiredPos.set(
       MathUtils.clamp(this.desiredLook.x + Math.sin(this.replayAz) * cosEl * effDist, -9.5, 9.5),
-      Math.max(0.20, this.desiredLook.y + Math.sin(this.replayEl) * effDist),
+      Math.max(0.42, this.desiredLook.y + Math.sin(this.replayEl) * effDist),
       MathUtils.clamp(this.desiredLook.z + Math.cos(this.replayAz) * cosEl * effDist, -13.5, 13.5)
     );
 
@@ -260,6 +260,7 @@ export class CameraRig {
 
     const alpha = 1 - Math.exp(-realDt * 12);
     this.currentPos.lerp(this.desiredPos, alpha);
+    this.currentPos.y = Math.max(0.38, this.currentPos.y);
     this.currentLook.lerp(this.desiredLook, alpha);
     this.camera.fov = MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, realDt * 8));
     this.camera.updateProjectionMatrix();
