@@ -8,8 +8,8 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#090e17" />
     <title>RallyKinetics — 擬真 3D 羽球 21 分制單打</title>
-    <script type="module" crossorigin src="./assets/index-C1aDzkDf.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-BRjKKi3Q.css">
+    <script type="module" crossorigin src="./assets/index-CWfuWlFL.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CrU3GB-n.css">
   </head>
   <body>
     <div id="app"></div>
@@ -34,10 +34,12 @@
             <span id="bwf-serve-p" class="bwf-serve-dot"></span>
             <span class="bwf-tag">YOU</span>
             <span class="bwf-name">我方選手</span>
+            <span id="bwf-tired-p" class="bwf-tired-badge hidden">疲勞</span>
           </div>
           <div id="bwf-hist-p" class="bwf-hist"></div>
           <div id="bwf-games-p" class="bwf-games">0</div>
           <div id="bwf-pts-p" class="bwf-pts">0</div>
+          <div class="bwf-stam-track"><div id="bwf-stam-p" class="bwf-stam-fill" style="width:100%"></div></div>
         </div>
         <div class="bwf-row bwf-row-opp">
           <div class="bwf-name-col">
@@ -45,10 +47,12 @@
             <span class="bwf-tag bwf-tag-opp">AI</span>
             <span id="bwf-opp-name" class="bwf-name">進攻重扣</span>
             <span id="bwf-opp-diff" class="bwf-opp-diff diff-standard">標準</span>
+            <span id="bwf-tired-o" class="bwf-tired-badge hidden">疲勞</span>
           </div>
           <div id="bwf-hist-o" class="bwf-hist"></div>
           <div id="bwf-games-o" class="bwf-games">0</div>
           <div id="bwf-pts-o" class="bwf-pts">0</div>
+          <div class="bwf-stam-track"><div id="bwf-stam-o" class="bwf-stam-fill" style="width:100%"></div></div>
         </div>
       </section>
 
@@ -84,6 +88,10 @@
             <div class="mini-stat">
               <span class="label">對打拍數</span>
               <span id="hud-rally" class="mono">0</span>
+            </div>
+            <div class="mini-stat">
+              <span class="label">體力</span>
+              <span id="hud-stamina" class="mono">100%</span>
             </div>
           </div>
         </div>
