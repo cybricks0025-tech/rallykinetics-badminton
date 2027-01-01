@@ -8,8 +8,8 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#090e17" />
     <title>RallyKinetics — 擬真 3D 羽球 21 分制單打</title>
-    <script type="module" crossorigin src="./assets/index-BkFaNcen.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-Ci6JgBb4.css">
+    <script type="module" crossorigin src="./assets/index-BLzWeC7Y.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-Dh_lvqzx.css">
   </head>
   <body>
     <div id="app"></div>
@@ -35,6 +35,7 @@
             <span id="bwf-serve-p" class="bwf-serve-dot"></span>
             <span class="bwf-tag">YOU</span>
             <span class="bwf-name">我方選手</span>
+            <button id="bwf-player-arch" type="button" class="bwf-player-arch arch-defensive_rally" title="點擊切換我方選手原型">拉吊</button>
             <span id="bwf-tired-p" class="bwf-tired-badge hidden">疲勞</span>
           </div>
           <div id="bwf-hist-p" class="bwf-hist"></div>
@@ -108,7 +109,7 @@
             <line x1="0" y1="-18.4" x2="0" y2="18.4" stroke="rgba(148,163,184,0.28)" stroke-width="0.7" />
             <line x1="-6.8" y1="-16.5" x2="-6.8" y2="16.5" stroke="rgba(148,163,184,0.20)" stroke-width="0.6" />
             <line x1="6.8" y1="-16.5" x2="6.8" y2="16.5" stroke="rgba(148,163,184,0.20)" stroke-width="0.6" />
-            <ellipse cx="0" cy="0" rx="6.7" ry="9.1" fill="none" stroke="rgba(52,211,153,0.45)" stroke-width="0.9" stroke-dasharray="2.1 1.6" />
+            <ellipse id="radar-sweet-ellipse" cx="0" cy="0" rx="6.7" ry="9.1" fill="none" stroke="rgba(52,211,153,0.45)" stroke-width="0.9" stroke-dasharray="2.1 1.6" />
             <circle id="radar-dot" cx="0" cy="0" r="3.4" class="radar-dot hidden" />
           </svg>
           <div class="radar-info">
@@ -132,10 +133,62 @@
           <button id="btn-auto-demo" title="切換 AI 自動示範對打 (快捷鍵 U)">AI 示範 (U)</button>
           <button id="btn-replay" title="快捷鍵 C">回放 (C)</button>
           <button id="btn-feed" title="快捷鍵 R">重發 (R)</button>
+          <button id="btn-player-archetype" title="切換我方選手原型與外觀">選手：拉吊</button>
           <button id="btn-ai-profile" title="設定 AI 對手風格與難度">AI：進攻·標準</button>
           <button id="btn-tools-toggle" title="展開多球訓練與動作檢視工具">訓練 / 工具 ▾</button>
         </div>
         <div id="tools-drawer" class="tools-drawer hidden">
+          <div id="player-archetype-section" class="arch-section">
+            <div class="arch-head-row">
+              <div class="btn-group-label" style="margin-bottom:0">我方選手原型（外觀與能力）</div>
+              <div class="arch-preset-pills" aria-label="切換選手模型">
+                <button type="button" data-rig-preset="male" class="active">男選手</button>
+                <button type="button" data-rig-preset="female">女選手</button>
+                <button type="button" data-rig-preset="builtin">內建球衣</button>
+              </div>
+            </div>
+            <div id="player-archetype-cards" class="arch-cards-grid">
+              <button type="button" class="arch-card arch-power_attacker" data-archetype="power_attacker">
+                <div class="arch-card-top">
+                  <span class="arch-swatch" style="background:linear-gradient(135deg,#dc2626,#facc15)"></span>
+                  <span class="arch-card-name">重砲攻擊型</span>
+                </div>
+                <div class="arch-card-tag">超寬甜區 · 極致重扣</div>
+                <div class="arch-bars">
+                  <span>力量</span><i class="arch-bar"><b style="width:96%"></b></i>
+                  <span>起動</span><i class="arch-bar"><b style="width:78%"></b></i>
+                  <span>耐久</span><i class="arch-bar"><b style="width:72%"></b></i>
+                  <span>甜區</span><i class="arch-bar"><b style="width:95%"></b></i>
+                </div>
+              </button>
+              <button type="button" class="arch-card arch-defensive_rally active" data-archetype="defensive_rally">
+                <div class="arch-card-top">
+                  <span class="arch-swatch" style="background:linear-gradient(135deg,#0284c7,#38bdf8)"></span>
+                  <span class="arch-card-name">防守拉吊型</span>
+                </div>
+                <div class="arch-card-tag">超強續航 · 穩健均衡</div>
+                <div class="arch-bars">
+                  <span>力量</span><i class="arch-bar"><b style="width:80%"></b></i>
+                  <span>起動</span><i class="arch-bar"><b style="width:86%"></b></i>
+                  <span>耐久</span><i class="arch-bar"><b style="width:96%"></b></i>
+                  <span>甜區</span><i class="arch-bar"><b style="width:84%"></b></i>
+                </div>
+              </button>
+              <button type="button" class="arch-card arch-net_speed" data-archetype="net_speed">
+                <div class="arch-card-top">
+                  <span class="arch-swatch" style="background:linear-gradient(135deg,#10b981,#a7f3d0)"></span>
+                  <span class="arch-card-name">網前速度型</span>
+                </div>
+                <div class="arch-card-tag">極速起動 · 精準控球</div>
+                <div class="arch-bars">
+                  <span>力量</span><i class="arch-bar"><b style="width:74%"></b></i>
+                  <span>起動</span><i class="arch-bar"><b style="width:96%"></b></i>
+                  <span>耐久</span><i class="arch-bar"><b style="width:86%"></b></i>
+                  <span>甜區</span><i class="arch-bar"><b style="width:75%"></b></i>
+                </div>
+              </button>
+            </div>
+          </div>
           <div class="ai-config-grid">
             <div class="ai-config-group">
               <div class="btn-group-label">AI 對手打法風格</div>
@@ -337,6 +390,14 @@
             <div class="mstat"><span class="label">發球 ACE</span><strong id="mstat-aces" class="mono">0</strong></div>
             <div class="mstat"><span class="label">最長連勝</span><strong id="mstat-streak" class="mono">0 連分</strong></div>
             <div class="mstat"><span class="label">甜區命中率</span><strong id="mstat-sweet-rate" class="mono">0%</strong></div>
+          </div>
+          <div class="match-pre-arch">
+            <span class="label">切換選手原型：</span>
+            <div class="arch-modal-pills">
+              <button type="button" data-modal-archetype="power_attacker">重砲</button>
+              <button type="button" data-modal-archetype="defensive_rally" class="active">拉吊</button>
+              <button type="button" data-modal-archetype="net_speed">網速</button>
+            </div>
           </div>
           <div class="match-actions">
             <button id="btn-open-stats-from-modal" type="button">詳細數據統計</button>
