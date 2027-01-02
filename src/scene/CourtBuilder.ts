@@ -89,7 +89,7 @@ function createArenaEnvironment(renderer: WebGLRenderer): ReturnType<PMREMGenera
   pmrem.compileEquirectangularShader();
 
   const envScene = new Scene();
-  envScene.background = new Color('#050b16');
+  envScene.background = new Color('#070b12');
 
   const disposables: { dispose: () => void }[] = [];
   const track = <T extends { dispose: () => void }>(d: T): T => {
@@ -99,7 +99,7 @@ function createArenaEnvironment(renderer: WebGLRenderer): ReturnType<PMREMGenera
 
   // Dark stadium dome enclosure
   const domeGeo = track(new SphereGeometry(26, 20, 14));
-  const domeMat = track(new MeshBasicMaterial({ color: '#071222', side: BackSide }));
+  const domeMat = track(new MeshBasicMaterial({ color: '#0a1019', side: BackSide }));
   envScene.add(new Mesh(domeGeo, domeMat));
 
   // Soft emerald court bounce floor
@@ -127,10 +127,10 @@ function createArenaEnvironment(renderer: WebGLRenderer): ReturnType<PMREMGenera
   centerStrip.position.set(0, 9.8, 0);
   envScene.add(centerStrip);
 
-  // Cool cyan & emerald perimeter LED reflection bands
+  // Subdued slate-teal & emerald perimeter LED reflection bands
   const bandGeo = track(new PlaneGeometry(26, 1.35));
-  const cyanMat = track(new MeshBasicMaterial({ color: '#38bdf8', side: DoubleSide }));
-  const emeraldMat = track(new MeshBasicMaterial({ color: '#10b981', side: DoubleSide }));
+  const cyanMat = track(new MeshBasicMaterial({ color: '#335068', side: DoubleSide }));
+  const emeraldMat = track(new MeshBasicMaterial({ color: '#0f7654', side: DoubleSide }));
   const farBand = new Mesh(bandGeo, cyanMat);
   farBand.position.set(0, 0.5, -14);
   envScene.add(farBand);
@@ -342,20 +342,20 @@ function createApronMaps(anisotropy: number): {
   const ctx = canvas.getContext('2d')!;
 
   const grad = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.15, w * 0.5, h * 0.5, w * 0.65);
-  grad.addColorStop(0, '#104a72');
-  grad.addColorStop(0.7, '#0c3959');
-  grad.addColorStop(1, '#07243b');
+  grad.addColorStop(0, '#102d47');
+  grad.addColorStop(0.7, '#0b2136');
+  grad.addColorStop(1, '#071625');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
   // Subtle tile / roll seam grid for architectural realism
-  ctx.fillStyle = 'rgba(4, 18, 34, 0.22)';
+  ctx.fillStyle = 'rgba(4, 10, 18, 0.24)';
   for (let x = 256; x < w; x += 256) ctx.fillRect(x - 1, 0, 2, h);
-  ctx.fillStyle = 'rgba(186, 230, 253, 0.04)';
+  ctx.fillStyle = 'rgba(186, 210, 232, 0.03)';
   for (let x = 256; x < w; x += 256) ctx.fillRect(x + 1, 0, 1, h);
 
-  // Diagonal tournament graphic chevrons along outer apron edges
-  ctx.fillStyle = 'rgba(56, 189, 248, 0.09)';
+  // Subtle diagonal tournament graphic chevrons along outer apron edges
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.05)';
   for (let i = 0; i < 6; i++) {
     const y = 280 + i * 300;
     ctx.beginPath();
@@ -375,16 +375,16 @@ function createApronMaps(anisotropy: number): {
     ctx.fill();
   }
 
-  // Crisp subtle COURT 1 lettering near BOTH far and near apron edges
+  // Understated COURT 1 stencil lettering near BOTH far and near apron edges
   ctx.save();
-  ctx.fillStyle = 'rgba(224, 242, 254, 0.30)';
-  ctx.font = '800 58px system-ui, -apple-system, sans-serif';
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.17)';
+  ctx.font = '700 56px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('COURT 1  ·  WORLD TOUR SUPER 1000', w / 2, h * 0.044);
   ctx.fillText('COURT 1  ·  RALLYKINETICS OPEN', w / 2, h * 0.956);
-  ctx.fillStyle = 'rgba(52, 211, 153, 0.30)';
-  ctx.font = '900 84px system-ui, -apple-system, sans-serif';
+  ctx.fillStyle = 'rgba(52, 211, 153, 0.20)';
+  ctx.font = '700 80px system-ui, -apple-system, sans-serif';
   ctx.fillText('01', 180, h * 0.06);
   ctx.fillText('01', w - 180, h * 0.94);
   ctx.restore();
@@ -562,16 +562,14 @@ function createLedBannerTexture(anisotropy: number): CanvasTexture {
   const ctx = canvas.getContext('2d')!;
 
   const grad = ctx.createLinearGradient(0, 0, width, 0);
-  grad.addColorStop(0, '#041226');
-  grad.addColorStop(0.25, '#072242');
-  grad.addColorStop(0.5, '#093152');
-  grad.addColorStop(0.75, '#072242');
-  grad.addColorStop(1, '#041226');
+  grad.addColorStop(0, '#070c14');
+  grad.addColorStop(0.5, '#0c1422');
+  grad.addColorStop(1, '#070c14');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle diagonal broadcast chevrons
-  ctx.fillStyle = 'rgba(14, 165, 233, 0.14)';
+  // Subtle architectural chevron texture
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.06)';
   for (let x = -120; x < width + 120; x += 180) {
     ctx.beginPath();
     ctx.moveTo(x, height);
@@ -582,13 +580,11 @@ function createLedBannerTexture(anisotropy: number): CanvasTexture {
     ctx.fill();
   }
 
-  // Glowing top cyan, bottom emerald & thin gold trim lines
-  ctx.fillStyle = '#38bdf8';
-  ctx.fillRect(0, 0, width, 12);
-  ctx.fillStyle = '#f59e0b';
-  ctx.fillRect(0, 12, width, 3);
+  // Restrained single emerald top hairline + subtle bottom slate edge
   ctx.fillStyle = '#10b981';
-  ctx.fillRect(0, height - 12, width, 12);
+  ctx.fillRect(0, 0, width, 5);
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.24)';
+  ctx.fillRect(0, height - 2, width, 2);
 
   // Crisp repeated brand blocks so scrolling wraps seamlessly
   ctx.textAlign = 'center';
@@ -598,13 +594,13 @@ function createLedBannerTexture(anisotropy: number): CanvasTexture {
     { x: width * 0.75, main: 'REALISTIC BADMINTON  ·  COURT 1', sub: 'BWF SINGLES' },
   ];
   for (const b of blocks) {
-    ctx.fillStyle = '#34d399';
-    ctx.font = '900 28px system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = 'rgba(52, 211, 153, 0.68)';
+    ctx.font = '700 24px system-ui, -apple-system, sans-serif';
     ctx.fillText(b.sub, b.x, height * 0.34);
 
-    ctx.fillStyle = '#f0f9ff';
-    ctx.font = '800 44px system-ui, -apple-system, sans-serif';
-    ctx.fillText(b.main, b.x, height * 0.67);
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.78)';
+    ctx.font = '700 40px system-ui, -apple-system, sans-serif';
+    ctx.fillText(b.main, b.x, height * 0.66);
   }
 
   // Subtle vertical LED pixel scanlines for genuine stadium board texture
@@ -640,42 +636,41 @@ function createArenaBackdropTexture(
   if (typeof ctx.scale === 'function') ctx.scale(cw / w, ch / h);
 
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, '#040914');
-  grad.addColorStop(0.5, '#081b30');
-  grad.addColorStop(1, '#05101f');
+  grad.addColorStop(0, '#070b12');
+  grad.addColorStop(0.5, '#0d1420');
+  grad.addColorStop(1, '#080d16');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle horizontal architectural louvers with crisp top highlight edge
+  // Subtle horizontal architectural louvers
   for (let y = 16; y < h; y += 22) {
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.06)';
-    ctx.fillRect(0, y, w, 4);
-    ctx.fillStyle = 'rgba(224, 242, 254, 0.04)';
-    ctx.fillRect(0, y, w, 1);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+    ctx.fillRect(0, y, w, 3);
   }
 
-  // Soft centered glow tinted by active arena end (cool cyan for End A, warm amber for End B)
-  const rad = ctx.createRadialGradient(w / 2, h * 0.55, 10, w / 2, h * 0.55, w * 0.42);
-  rad.addColorStop(0, accentHex === '#f59e0b' ? 'rgba(245, 158, 11, 0.22)' : 'rgba(14, 165, 233, 0.24)');
-  rad.addColorStop(0.5, 'rgba(16, 185, 129, 0.10)');
-  rad.addColorStop(1, 'rgba(4, 9, 20, 0)');
+  // Gentle overhead spotlight spill (no loud neon wash)
+  const rad = ctx.createRadialGradient(w / 2, h * 0.55, 10, w / 2, h * 0.55, w * 0.44);
+  rad.addColorStop(0, accentHex === '#8a6630' || accentHex === '#f59e0b' ? 'rgba(217, 155, 67, 0.10)' : 'rgba(148, 163, 184, 0.08)');
+  rad.addColorStop(0.55, 'rgba(16, 185, 129, 0.04)');
+  rad.addColorStop(1, 'rgba(7, 11, 18, 0)');
   ctx.fillStyle = rad;
   ctx.fillRect(0, 0, w, h);
 
-  // Crisp glowing top/bottom accents
+  // Restrained architectural top & bottom hairlines
   ctx.fillStyle = accentHex;
-  ctx.fillRect(0, 0, w, 4);
-  ctx.fillStyle = 'rgba(16, 185, 129, 0.55)';
-  ctx.fillRect(0, h - 4, w, 4);
+  ctx.fillRect(0, 0, w, 2);
+  ctx.fillStyle = 'rgba(16, 185, 129, 0.36)';
+  ctx.fillRect(0, h - 2, w, 2);
 
-  ctx.fillStyle = 'rgba(224, 242, 254, 0.36)';
-  ctx.font = '900 42px system-ui, -apple-system, sans-serif';
+  // Refined architectural watermark contrast (keeps white shuttlecock razor legible)
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.16)';
+  ctx.font = '700 40px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('RALLYKINETICS   CHAMPIONSHIPS', w / 2, h * 0.48);
 
-  ctx.fillStyle = accentHex === '#f59e0b' ? 'rgba(253, 230, 138, 0.76)' : 'rgba(52, 211, 153, 0.66)';
-  ctx.font = '700 18px system-ui, -apple-system, sans-serif';
+  ctx.fillStyle = accentHex === '#8a6630' || accentHex === '#f59e0b' ? 'rgba(251, 191, 36, 0.48)' : 'rgba(52, 211, 153, 0.44)';
+  ctx.font = '600 17px system-ui, -apple-system, sans-serif';
   ctx.fillText(`BWF  WORLD  TOUR   ·   ${endLabel}`, w / 2, h * 0.72);
   ctx.restore();
 
@@ -810,28 +805,28 @@ function drawCourtsideScoreboard(
   ctx.save();
   if (typeof ctx.scale === 'function') ctx.scale(cw / w, ch / h);
 
-  ctx.fillStyle = '#040a14';
+  ctx.fillStyle = '#0b0f16';
   ctx.fillRect(0, 0, w, h);
 
   // Subtle LED matrix grid
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.025)';
   for (let x = 0; x < w; x += 8) ctx.fillRect(x, 0, 1, h);
   for (let y = 0; y < h; y += 8) ctx.fillRect(0, y, w, 1);
 
-  // Header strip
-  ctx.fillStyle = '#07223a';
+  // Matte Swiss-broadcast header strip
+  ctx.fillStyle = '#121822';
   ctx.fillRect(0, 0, w, 46);
   ctx.fillStyle = '#10b981';
-  ctx.fillRect(0, 0, w, 6);
-  ctx.fillStyle = '#6ee7b7';
-  ctx.font = '800 22px system-ui, -apple-system, sans-serif';
+  ctx.fillRect(0, 0, w, 5);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '700 20px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillText(`GAME ${state.gameNumber}  ·  ${state.endsSwapped ? 'END B' : 'END A'}`, 20, 26);
 
   ctx.fillStyle = '#94a3b8';
   ctx.textAlign = 'right';
-  ctx.font = '700 18px system-ui, -apple-system, sans-serif';
+  ctx.font = '600 17px system-ui, -apple-system, sans-serif';
   ctx.fillText('COURT 1 LIVE', w - 20, 26);
 
   const drawRow = (
@@ -841,37 +836,38 @@ function drawCourtsideScoreboard(
     games: number,
     pts: number,
     accent: string,
-    ptsColor: string
+    ptsColor: string,
+    ptsBg: string
   ) => {
     const midY = yTop + 48;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
     ctx.fillRect(10, yTop + 4, w - 20, 88);
 
-    // Serving indicator dot
-    ctx.fillStyle = isServing ? accent : 'rgba(148, 163, 184, 0.16)';
+    // Serving indicator dot (flat matte)
+    ctx.fillStyle = isServing ? accent : 'rgba(148, 163, 184, 0.14)';
     ctx.beginPath();
-    ctx.arc(34, midY, 9, 0, Math.PI * 2);
+    ctx.arc(34, midY, 8, 0, Math.PI * 2);
     ctx.fill();
 
     // Player name
-    ctx.fillStyle = '#f8fafc';
+    ctx.fillStyle = '#f4f6f9';
     ctx.textAlign = 'left';
-    ctx.font = '800 32px system-ui, -apple-system, sans-serif';
+    ctx.font = '700 31px system-ui, -apple-system, sans-serif';
     ctx.fillText(label, 58, midY + 1);
 
     // Games box
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.07)';
     ctx.fillRect(w - 178, yTop + 14, 62, 68);
     ctx.fillStyle = '#cbd5e1';
     ctx.textAlign = 'center';
-    ctx.font = '800 36px ui-monospace, Consolas, monospace';
+    ctx.font = '700 34px system-ui, -apple-system, sans-serif';
     ctx.fillText(String(games), w - 147, midY + 2);
 
-    // Points box
-    ctx.fillStyle = '#091525';
+    // Points box (chalk white numerals)
+    ctx.fillStyle = ptsBg;
     ctx.fillRect(w - 108, yTop + 14, 88, 68);
     ctx.fillStyle = ptsColor;
-    ctx.font = '900 50px ui-monospace, Consolas, monospace';
+    ctx.font = '700 48px system-ui, -apple-system, sans-serif';
     ctx.fillText(String(pts), w - 64, midY + 3);
   };
 
@@ -881,8 +877,9 @@ function drawCourtsideScoreboard(
     (state.playerLabel ?? 'YOU').toUpperCase(),
     state.playerGames,
     state.playerPoints,
-    '#34d399',
-    '#6ee7b7'
+    '#10b981',
+    '#f8fafc',
+    '#161d28'
   );
   drawRow(
     152,
@@ -890,8 +887,9 @@ function drawCourtsideScoreboard(
     (state.opponentLabel ?? 'AI PRO').toUpperCase(),
     state.opponentGames,
     state.opponentPoints,
-    '#fbbf24',
-    '#fde047'
+    '#f8fafc',
+    '#e2e8f0',
+    '#121822'
   );
   ctx.restore();
 }
@@ -907,8 +905,8 @@ function drawCourtsideScoreboard(
  * - 5-tier stadium seating bowl with instanced spectators (2 draw calls) & subtle camera flashes
  */
 export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): CourtVisualRefs {
-  scene.background = new Color('#050912');
-  scene.fog = new FogExp2('#050912', 0.0155);
+  scene.background = new Color('#080c12');
+  scene.fog = new FogExp2('#080c12', 0.0172);
 
   const anisotropy = renderer ? Math.min(16, renderer.capabilities.getMaxAnisotropy()) : 1;
   if (renderer) {
@@ -919,14 +917,14 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   const group = new Group();
   scene.add(group);
 
-  // === 1. Broadcast Super 1000 Lighting Rig ===
-  const hemi = new HemisphereLight('#c8e4ff', '#0e241d', 0.46);
+  // === 1. Broadcast Super 1000 Neutral Daylight Rig (5200K-5600K) ===
+  const hemi = new HemisphereLight('#dce7f5', '#10211b', 0.42);
   scene.add(hemi);
 
-  const ambient = new AmbientLight('#dbeafe', 0.14);
+  const ambient = new AmbientLight('#e2e8f0', 0.14);
   scene.add(ambient);
 
-  const keyLight = new DirectionalLight('#fff8ec', 1.75);
+  const keyLight = new DirectionalLight('#fffaf2', 1.74);
   keyLight.position.set(4.2, 15.0, 5.8);
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(2048, 2048);
@@ -947,15 +945,15 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
     { pos: [0, 10.6, -3.2] as const, target: [0, 0, -2.2] as const },
   ];
   for (const cfg of spotConfigs) {
-    const spot = new SpotLight('#fffdf7', 42, 28, 0.60, 0.78, 1.38);
+    const spot = new SpotLight('#fffdf8', 44, 28, 0.60, 0.78, 1.38);
     spot.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
     spot.target.position.set(cfg.target[0], cfg.target[1], cfg.target[2]);
     scene.add(spot);
     scene.add(spot.target);
   }
 
-  // Crisp cool rim light sculpting athlete silhouettes against the dark stadium backdrop
-  const rimLight = new DirectionalLight('#60a5fa', 0.95);
+  // Architectural cool-silver rim light sculpting athlete silhouettes cleanly
+  const rimLight = new DirectionalLight('#94b2d4', 0.72);
   rimLight.position.set(-5.5, 7.8, -8.5);
   scene.add(rimLight);
 
@@ -979,9 +977,9 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   const fixtureFrameMat = new MeshStandardMaterial({ color: '#0f172a', roughness: 0.4, metalness: 0.7 });
   const lampMat = new MeshBasicMaterial({ color: '#fffbeb' });
   const coneMat = new MeshBasicMaterial({
-    color: '#bae6fd',
+    color: '#dbeafe',
     transparent: true,
-    opacity: 0.030,
+    opacity: 0.018,
     blending: AdditiveBlending,
     depthWrite: false,
     side: DoubleSide,
@@ -1221,19 +1219,19 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
 
   // === 5. Scrolling LED Perimeter Boards, Floor Bounce Glow & Far-Wall Backdrop ===
   const bannerTex = createLedBannerTexture(anisotropy);
-  const barrierMat = new MeshStandardMaterial({ color: '#06101f', roughness: 0.45, metalness: 0.25 });
+  const barrierMat = new MeshStandardMaterial({ color: '#070b12', roughness: 0.55, metalness: 0.18 });
   const bannerFaceMat = new MeshBasicMaterial({ map: bannerTex });
   const glowFloorMat = new MeshBasicMaterial({
-    color: '#0ea5e9',
+    color: '#334155',
     transparent: true,
-    opacity: 0.14,
+    opacity: 0.05,
     blending: AdditiveBlending,
     depthWrite: false,
   });
   const glowFloorEmeraldMat = new MeshBasicMaterial({
     color: '#10b981',
     transparent: true,
-    opacity: 0.12,
+    opacity: 0.05,
     blending: AdditiveBlending,
     depthWrite: false,
   });
@@ -1267,28 +1265,28 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   backBounce.position.set(0, 0.004, -8.45);
   group.add(backBounce);
 
-  // Tall backlit championship backdrop wall behind far baseline (eliminates empty black void)
-  const backdropTexA = createArenaBackdropTexture(anisotropy, 'END A  ·  ARENA SHOW COURT 1', '#38bdf8');
-  const backdropTexB = createArenaBackdropTexture(anisotropy, 'END B  ·  ARENA SHOW COURT 1', '#f59e0b');
+  // Tall matte championship backdrop wall behind far baseline (harmonized with #0d1117 HUD)
+  const backdropTexA = createArenaBackdropTexture(anisotropy, 'END A  ·  ARENA SHOW COURT 1', '#2c5268');
+  const backdropTexB = createArenaBackdropTexture(anisotropy, 'END B  ·  ARENA SHOW COURT 1', '#8a6630');
   const backdropWallMat = new MeshBasicMaterial({ map: backdropTexA });
   const backdropWall = new Mesh(new PlaneGeometry(18.5, 4.4), backdropWallMat);
   backdropWall.position.set(0, 2.7, -11.4);
   group.add(backdropWall);
 
-  // Architectural vertical light pillars framing the far broadcast stage (unobstructed typography; color flips End A / End B!)
-  const pillarMat = new MeshStandardMaterial({ color: '#0a1220', roughness: 0.42, metalness: 0.72 });
-  const pillarAccentMat = new MeshBasicMaterial({ color: '#38bdf8' });
+  // Architectural vertical light pillars framing the far broadcast stage (muted End A / End B strip)
+  const pillarMat = new MeshStandardMaterial({ color: '#090d14', roughness: 0.52, metalness: 0.55 });
+  const pillarAccentMat = new MeshBasicMaterial({ color: '#2c5268' });
   for (const px of [-10.8, -8.9, 8.9, 10.8]) {
     const pillar = new Mesh(new BoxGeometry(0.32, 4.8, 0.28), pillarMat);
     pillar.position.set(px, 2.4, -11.15);
     group.add(pillar);
-    const strip = new Mesh(new BoxGeometry(0.055, 4.5, 0.04), pillarAccentMat);
+    const strip = new Mesh(new BoxGeometry(0.035, 4.5, 0.04), pillarAccentMat);
     strip.position.set(px, 2.4, -10.99);
     group.add(strip);
   }
 
   // High suspended Arena Jumbotron / Scoreboard Ribbon well above shuttle flight path
-  const jumboTex = createLabelPanelTexture('WORLD TOUR · SHOW COURT 1', '#061224', '#f8fafc', '#38bdf8');
+  const jumboTex = createLabelPanelTexture('WORLD TOUR · SHOW COURT 1', '#0b0f16', '#cbd5e1', '#1e293b');
   const jumboFrame = new Mesh(
     new BoxGeometry(9.6, 0.78, 0.42),
     new MeshStandardMaterial({ color: '#0b1525', roughness: 0.35, metalness: 0.8 })
@@ -1575,11 +1573,11 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   let lastSbKey = '';
   let officialAnimTime = 0;
 
-  // === 7. 5-Tier Stadium Bowl + Instanced Spectators (2 Draw Calls) & Camera Flashes ===
-  const tierMat = new MeshStandardMaterial({ color: '#09101d', roughness: 0.85, metalness: 0.1 });
-  const railMat = new MeshStandardMaterial({ color: '#334155', roughness: 0.4, metalness: 0.72 });
-  const aisleGlowCool = new MeshBasicMaterial({ color: '#1e3a5f', transparent: true, opacity: 0.52 });
-  const aisleGlowWarm = new MeshBasicMaterial({ color: '#473322', transparent: true, opacity: 0.36 });
+  // === 7. Theater-Dark 5-Tier Stadium Bowl + Atmospheric Silhouette Crowd ===
+  const tierMat = new MeshStandardMaterial({ color: '#090d14', roughness: 0.92, metalness: 0.05 });
+  const railMat = new MeshStandardMaterial({ color: '#1e293b', roughness: 0.55, metalness: 0.45 });
+  const aisleGlowCool = new MeshBasicMaterial({ color: '#1e293b', transparent: true, opacity: 0.28 });
+  const aisleGlowWarm = new MeshBasicMaterial({ color: '#272e3a', transparent: true, opacity: 0.20 });
 
   const crowdPositions: { x: number; y: number; z: number; yaw: number }[] = [];
   const rng = seededRng(424242);
@@ -1633,19 +1631,19 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
     }
   }
 
-  // Two-draw-call InstancedMesh crowd with subdued muted arena apparel (never competes with shuttle!)
+  // Two-draw-call InstancedMesh crowd with theater-shadowed silhouette apparel (zero distracting bright dots!)
   const torsoGeo = new BoxGeometry(0.42, 0.52, 0.24);
   const headGeo = new SphereGeometry(0.11, 6, 5);
-  const torsoMat = new MeshStandardMaterial({ color: '#ffffff', roughness: 0.92, metalness: 0.0 });
-  const headMat = new MeshStandardMaterial({ color: '#ffffff', roughness: 0.85, metalness: 0.0 });
+  const torsoMat = new MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, metalness: 0.0 });
+  const headMat = new MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, metalness: 0.0 });
   const torsoInst = new InstancedMesh(torsoGeo, torsoMat, crowdPositions.length);
   const headInst = new InstancedMesh(headGeo, headMat, crowdPositions.length);
 
   const jacketPalette = [
-    '#1b2638', '#233044', '#2c3a4f', '#1c3534', '#38252d',
-    '#283148', '#3a3228', '#1b3655', '#2a2f3d', '#3e4c5f',
+    '#121721', '#161c28', '#1a212e', '#131f22',
+    '#1d1a24', '#18202c', '#1f1e22', '#141b26',
   ];
-  const skinPalette = ['#7d5e48', '#8c6950', '#6d503c', '#98765c'];
+  const skinPalette = ['#2b2f38', '#323640', '#262a33', '#383b44'];
   const tmpMat = new Matrix4();
   const tmpColor = new Color();
 
@@ -1670,11 +1668,11 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   group.add(torsoInst);
   group.add(headInst);
 
-  // 2nd-Tier Balcony Scrolling LED Fascia Ribbon (adds true stadium bowl depth!)
+  // 2nd-Tier Balcony Scrolling LED Fascia Ribbon (subtle atmospheric stadium bowl depth)
   const balconyRibbonTex = bannerTex.clone();
   balconyRibbonTex.needsUpdate = true;
   balconyRibbonTex.repeat.set(2, 1);
-  const balconyRibbonMat = new MeshBasicMaterial({ map: balconyRibbonTex, transparent: true, opacity: 0.78 });
+  const balconyRibbonMat = new MeshBasicMaterial({ map: balconyRibbonTex, transparent: true, opacity: 0.34 });
   for (const side of [-1, 1]) {
     const sideRibbon = new Mesh(new PlaneGeometry(31.0, 0.42), balconyRibbonMat);
     sideRibbon.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
@@ -1685,9 +1683,9 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   farRibbon.position.set(0, 2.62, -13.8);
   group.add(farRibbon);
 
-  // Subtle warm-amber stadium aisle step lights (1 InstancedMesh draw call)
+  // Restrained warm-chalk architectural aisle step pin-lights (1 InstancedMesh draw call)
   const stepLightGeo = new BoxGeometry(0.24, 0.05, 0.14);
-  const stepLightMat = new MeshBasicMaterial({ color: '#f59e0b', transparent: true, opacity: 0.65 });
+  const stepLightMat = new MeshBasicMaterial({ color: '#cbd5e1', transparent: true, opacity: 0.24 });
   const stepInst = new InstancedMesh(stepLightGeo, stepLightMat, 40);
   let stepIdx = 0;
   for (let i = 0; i < 5; i++) {
@@ -1726,8 +1724,8 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   const flashGeo = new BufferGeometry();
   flashGeo.setAttribute('position', new BufferAttribute(flashPositions, 3));
   const flashMat = new PointsMaterial({
-    color: '#e0f2fe',
-    size: 0.28,
+    color: '#e2e8f0',
+    size: 0.20,
     transparent: true,
     opacity: 0.0,
     blending: AdditiveBlending,
@@ -1964,7 +1962,7 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
       if (flashActive > 0) {
         flashActive = Math.max(0, flashActive - dt);
         const p = flashActive / 0.16;
-        flashMat.opacity = Math.sin(p * Math.PI) * 0.55;
+        flashMat.opacity = Math.sin(p * Math.PI) * 0.36;
       } else {
         flashTimer -= dt;
         flashMat.opacity = 0;
@@ -1995,7 +1993,7 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
       rimLight.position.x = swapped ? 5.5 : -5.5;
       backdropWallMat.map = swapped ? backdropTexB : backdropTexA;
       backdropWallMat.needsUpdate = true;
-      pillarAccentMat.color.set(swapped ? '#f59e0b' : '#38bdf8');
+      pillarAccentMat.color.set(swapped ? '#8a6630' : '#2c5268');
     },
     isCourtEndsSwapped() {
       return courtEndsSwapped;
