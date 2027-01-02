@@ -213,12 +213,6 @@ const player = new PlayerController(
         '拍框邊緣擊中 · 球路失控側偏',
         'out'
       );
-    } else {
-      hud.showToast(
-        `${result.strokeLabel} · ${Math.round(result.speedKmh)} km/h`,
-        `${result.gripInfo.shortLabel} · ${result.qualityLabel}`,
-        result.quality === 'perfect' ? 'in' : 'tape'
-      );
     }
   },
   () => audio.playShoeSqueak(),

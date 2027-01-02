@@ -2261,9 +2261,9 @@ body.touch-mode .serve-prompt.opp-serve .serve-touch-hint {
 
 .touch-actions {
   position: absolute;
-  right: max(18px, env(safe-area-inset-right, 0px) + 14px);
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
-  width: 256px;
+  right: max(12px, env(safe-area-inset-right, 0px) + 10px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+  width: 176px;
   height: 204px;
   pointer-events: none;
 }
@@ -2280,10 +2280,11 @@ body.touch-mode .serve-prompt.opp-serve .serve-touch-hint {
   padding: 0;
   pointer-events: auto;
   touch-action: none;
+  opacity: 0.86;
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.42);
-  transition: transform 0.08s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+  transition: transform 0.08s ease, box-shadow 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
 }
 
 .touch-btn:hover {
@@ -2292,7 +2293,14 @@ body.touch-mode .serve-prompt.opp-serve .serve-touch-hint {
 
 .touch-btn.pressed {
   transform: scale(0.91);
+  opacity: 1;
   filter: brightness(1.18);
+}
+
+.touch-btn.charging,
+.touch-btn.smash-opportunity,
+.touch-btn.recommended {
+  opacity: 1;
 }
 
 .touch-btn.charging::before {
@@ -2352,46 +2360,54 @@ body.touch-mode .serve-prompt.opp-serve .serve-touch-hint {
 .touch-btn-smash {
   width: 68px;
   height: 68px;
-  right: 82px;
-  bottom: 84px;
-  background: radial-gradient(circle at 35% 30%, rgba(251, 146, 60, 0.62), rgba(220, 38, 38, 0.50));
+  right: 72px;
+  bottom: 88px;
+  background: radial-gradient(circle at 35% 30%, rgba(251, 146, 60, 0.62), rgba(220, 38, 38, 0.52));
   border: 2px solid rgba(253, 186, 116, 0.88);
 }
 
 .touch-btn-clear {
-  width: 64px;
-  height: 64px;
-  right: 100px;
-  bottom: 10px;
-  background: radial-gradient(circle at 35% 30%, rgba(52, 211, 153, 0.56), rgba(13, 148, 136, 0.52));
-  border: 2px solid rgba(110, 231, 183, 0.86);
+  width: 66px;
+  height: 66px;
+  right: 8px;
+  bottom: 8px;
+  background: radial-gradient(circle at 35% 30%, rgba(52, 211, 153, 0.58), rgba(13, 148, 136, 0.54));
+  border: 2px solid rgba(110, 231, 183, 0.88);
 }
 
 .touch-btn-drop {
-  width: 60px;
-  height: 60px;
-  right: 158px;
-  bottom: 66px;
-  background: radial-gradient(circle at 35% 30%, rgba(56, 189, 248, 0.56), rgba(2, 132, 199, 0.52));
+  width: 64px;
+  height: 64px;
+  right: 86px;
+  bottom: 12px;
+  background: radial-gradient(circle at 35% 30%, rgba(56, 189, 248, 0.58), rgba(2, 132, 199, 0.54));
   border: 2px solid rgba(125, 211, 252, 0.86);
 }
 
 .touch-btn-lunge {
-  width: 54px;
-  height: 54px;
-  right: 10px;
-  bottom: 112px;
-  background: radial-gradient(circle at 35% 30%, rgba(251, 191, 36, 0.55), rgba(180, 83, 9, 0.52));
-  border: 2px solid rgba(253, 230, 138, 0.82);
+  width: 50px;
+  height: 50px;
+  right: 8px;
+  bottom: 88px;
+  background: radial-gradient(circle at 35% 30%, rgba(251, 191, 36, 0.52), rgba(180, 83, 9, 0.50));
+  border: 1.5px solid rgba(253, 230, 138, 0.80);
 }
 
 .touch-btn-smart {
-  width: 82px;
-  height: 82px;
-  right: 8px;
-  bottom: 10px;
-  background: radial-gradient(circle at 35% 30%, rgba(110, 231, 183, 0.72), rgba(5, 150, 105, 0.68));
-  border: 2.5px solid rgba(167, 243, 208, 0.94);
+  width: 46px;
+  height: 46px;
+  right: 10px;
+  bottom: 148px;
+  background: radial-gradient(circle at 35% 30%, rgba(52, 211, 153, 0.44), rgba(15, 23, 42, 0.64));
+  border: 1.5px solid rgba(110, 231, 183, 0.70);
+}
+
+.touch-btn-smart .touch-btn-main {
+  font-size: 9.5px;
+}
+
+.touch-btn-smart .touch-btn-sub {
+  font-size: 7px;
 }
 
 @keyframes servePulseGlow {
@@ -2652,20 +2668,27 @@ body.touch-mode .serve-prompt.opp-serve .serve-touch-hint {
   }
 
   .toast {
-    top: 48px;
-    padding: 3px 11px;
+    top: 34px;
+    padding: 3px 10px;
+    max-width: calc(100vw - 296px);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    border-radius: 999px;
+    white-space: nowrap;
   }
 
   body.demo-active .toast {
-    top: 48px;
+    top: 34px;
   }
 
   .toast-title {
-    font-size: 12.5px;
+    font-size: 11px;
   }
 
   .toast-sub {
-    font-size: 10px;
+    font-size: 9.5px;
+    opacity: 0.85;
   }
 
   .serve-prompt {
@@ -2674,9 +2697,16 @@ body.touch-mode .serve-prompt.opp-serve .serve-touch-hint {
 
   .charge-meter {
     bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
-    min-width: 174px;
+    min-width: 156px;
     max-width: calc(100vw - 336px);
-    padding: 4px 10px 5px;
+    padding: 3px 10px 4px;
+  }
+
+  body.touch-mode .charge-meter {
+    top: 8px;
+    bottom: auto;
+    max-width: calc(100vw - 296px);
+    padding: 3px 10px 4px;
   }
 
   .charge-label {
@@ -2684,23 +2714,23 @@ body.touch-mode .serve-prompt.opp-serve .serve-touch-hint {
   }
 
   .charge-bar-track {
-    width: clamp(134px, 24vw, 186px);
-    height: 6px;
+    width: clamp(120px, 22vw, 176px);
+    height: 5px;
   }
 
-  body.touch-mode .serve-prompt {
-    top: auto;
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
-    max-width: calc(100vw - 320px);
-    white-space: normal;
+  body.touch-mode .serve-prompt,
+  body.touch-mode.demo-active .serve-prompt {
+    top: 8px;
+    bottom: auto;
+    max-width: calc(100vw - 296px);
+    white-space: nowrap;
     text-align: center;
-    padding: 4px 10px;
+    padding: 3px 10px;
     font-size: 10px;
   }
 
-  body.touch-mode.demo-active .serve-prompt {
-    top: auto;
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+  body.touch-mode .serve-touch-hint {
+    display: none;
   }
 
   .demo-pill {
@@ -2790,10 +2820,10 @@ body.touch-mode .serve-prompt.opp-serve .serve-touch-hint {
   }
 
   .touch-actions {
-    right: max(12px, env(safe-area-inset-right, 0px) + 10px);
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
+    right: max(10px, env(safe-area-inset-right, 0px) + 8px);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
     transform-origin: bottom right;
-    transform: scale(0.84);
+    transform: scale(0.86);
   }
 }
 

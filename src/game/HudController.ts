@@ -583,7 +583,7 @@ export class HudController {
     this.toastTitleEl.textContent = title;
     this.toastSubEl.textContent = sub;
     this.toastEl.className = `toast ${kind}`;
-    this.toastTimer = 1.9;
+    this.toastTimer = 1.35;
   }
 
   public setActiveMode(mode: DrillMode): void {
@@ -827,74 +827,23 @@ export class HudController {
 
   public updateChargeHud(
     ctx: ShotContextReadout,
-    isTouchMode: boolean,
+    _isTouchMode: boolean,
     inRally: boolean
   ): void {
-    if (!inRally) {
+    if (!inRally || !ctx.charging) {
       this.chargeMeterEl.className = 'charge-meter hidden';
       return;
     }
 
-    if (ctx.charging) {
-      this.chargeMeterEl.className = 'charge-meter charging';
-      this.chargeTrackEl.classList.remove('hidden');
-      this.chargeFillEl.style.width = `${Math.round(ctx.charge01 * 100)}%`;
-      this.chargeLabelEl.textContent = ctx.inSweetWindow
-        ? '甜區就緒 · 放開'
-        : ctx.mode === 'smash_chance'
-          ? '跳殺蓄力中'
-          : '蓄力架拍中';
-      this.chargeTimerEl.textContent = `${Math.round(ctx.charge01 * 100)}%`;
-      return;
-    }
-
-    if (ctx.isStroking) {
-      this.chargeMeterEl.className = 'charge-meter phase-active';
-      this.chargeTrackEl.classList.add('hidden');
-      this.chargeLabelEl.textContent = `${ctx.courtZone} · ${ctx.phaseLabel}`;
-      this.chargeTimerEl.textContent = '';
-      return;
-    }
-
-    if (ctx.timingDeltaSec !== null) {
-      const remSec = Math.max(0, ctx.timingDeltaSec + 0.14);
-      const pct = Math.max(0, Math.min(1, ctx.timingProgress01)) * 100;
-      this.chargeTrackEl.classList.remove('hidden');
-      this.chargeFillEl.style.width = `${pct.toFixed(1)}%`;
-      this.chargeTimerEl.textContent = `${remSec.toFixed(2)} s`;
-
-      if (ctx.sweetSpotState === 'super_smash') {
-        this.chargeMeterEl.className = 'charge-meter timing-super';
-        this.chargeLabelEl.textContent = '超級甜區 · 扣殺';
-      } else if (ctx.sweetSpotState === 'sweet_spot') {
-        this.chargeMeterEl.className = 'charge-meter timing-sweet';
-        this.chargeLabelEl.textContent = '甜區出拍';
-      } else if (ctx.sweetSpotState === 'late') {
-        this.chargeMeterEl.className = 'charge-meter timing-late';
-        this.chargeLabelEl.textContent = '球點偏低 · 快挑';
-      } else if (ctx.mode === 'smash_chance') {
-        this.chargeMeterEl.className = 'charge-meter timing-approaching chance-smash';
-        this.chargeLabelEl.textContent = isTouchMode
-          ? '殺球機會 · 按住蓄力'
-          : '殺球機會 · 按住右鍵 / K / E';
-      } else {
-        this.chargeMeterEl.className = 'charge-meter timing-approaching';
-        this.chargeLabelEl.textContent = '等待青色甜區';
-      }
-      return;
-    }
-
-    if (ctx.mode === 'smash_chance') {
-      this.chargeMeterEl.className = 'charge-meter chance-smash';
-      this.chargeTrackEl.classList.add('hidden');
-      this.chargeTimerEl.textContent = '';
-      this.chargeLabelEl.textContent = isTouchMode
-        ? '殺球機會 · 按住蓄力'
-        : '殺球機會 · 按住右鍵 / K / E';
-      return;
-    }
-
-    this.chargeMeterEl.className = 'charge-meter hidden';
+    this.chargeMeterEl.className = 'charge-meter charging';
+    this.chargeTrackEl.classList.remove('hidden');
+    this.chargeFillEl.style.width = `${Math.round(ctx.charge01 * 100)}%`;
+    this.chargeLabelEl.textContent = ctx.inSweetWindow
+      ? '甜區就緒 · 放開'
+      : ctx.mode === 'smash_chance'
+        ? '跳殺蓄力中'
+        : '蓄力架拍中';
+    this.chargeTimerEl.textContent = `${Math.round(ctx.charge01 * 100)}%`;
   }
 
   public showContactRadar(
