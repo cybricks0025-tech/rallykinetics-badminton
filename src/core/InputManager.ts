@@ -33,6 +33,13 @@ export interface InputFrame {
 
 const STICK_DEADZONE = 0.16;
 
+export const TOUCH_STICK_TUNING = {
+  deadzone: 0.15,
+  outerSaturation: 0.92,
+  curveExponent: 1.32,
+  aimThreshold: 0.20,
+} as const;
+
 function applyDeadzone(val: number): number {
   const abs = Math.abs(val);
   if (abs < STICK_DEADZONE) return 0;
@@ -134,17 +141,18 @@ export class InputManager {
     const rawLen = Math.hypot(x, z);
     const cx = rawLen > 1 ? x / rawLen : x;
     const cz = rawLen > 1 ? z / rawLen : z;
-    const dz = 0.12;
+    const { deadzone, outerSaturation, curveExponent, aimThreshold } = TOUCH_STICK_TUNING;
     const absLen = Math.hypot(cx, cz);
-    if (absLen < dz) {
+    if (absLen < deadzone) {
       this.touchMoveX = 0;
       this.touchMoveZ = 0;
     } else {
-      const scaled = Math.min(1, (absLen - dz) / (1 - dz));
-      this.touchMoveX = (cx / absLen) * scaled;
-      this.touchMoveZ = (cz / absLen) * scaled;
+      const norm = Math.min(1, (absLen - deadzone) / (outerSaturation - deadzone));
+      const curved = Math.pow(norm, curveExponent);
+      this.touchMoveX = (cx / absLen) * curved;
+      this.touchMoveZ = (cz / absLen) * curved;
     }
-    if (rawLen > 0.14) {
+    if (rawLen > aimThreshold) {
       this.touchAimBiasX = MathUtils.clamp(cx, -1, 1);
       this.touchAimBiasZ = MathUtils.clamp(cz, -1, 1);
       this.hasTouchAimOverride = false;

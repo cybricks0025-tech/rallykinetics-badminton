@@ -33,6 +33,7 @@ export interface HudCallbacks {
   onToggleBioAngles?: () => void;
   onToggleBioTrail?: () => void;
   onMobileWelcomeSelect?: (choice: 'manual' | 'assist' | 'demo') => void;
+  onInstallPwa?: () => void;
   onToggleAutoHighlight?: () => void;
   onHighlightSkip?: () => void;
   onHighlightInspect?: () => void;
@@ -131,6 +132,8 @@ export class HudController {
   private readonly btnMwManual = document.getElementById('btn-mw-manual')!;
   private readonly btnMwAssist = document.getElementById('btn-mw-assist')!;
   private readonly btnMwDemo = document.getElementById('btn-mw-demo')!;
+  private readonly btnMwInstall = document.getElementById('btn-mw-install')!;
+  private readonly btnPwaInstall = document.getElementById('btn-pwa-install')!;
   private readonly btnFeed = document.getElementById('btn-feed')!;
   private readonly btnAutoDemo = document.getElementById('btn-auto-demo')!;
   private readonly btnDynamicCam = document.getElementById('btn-dynamic-cam')!;
@@ -351,6 +354,8 @@ export class HudController {
     this.btnMwManual.addEventListener('click', () => callbacks.onMobileWelcomeSelect?.('manual'));
     this.btnMwAssist.addEventListener('click', () => callbacks.onMobileWelcomeSelect?.('assist'));
     this.btnMwDemo.addEventListener('click', () => callbacks.onMobileWelcomeSelect?.('demo'));
+    this.btnMwInstall.addEventListener('click', () => callbacks.onInstallPwa?.());
+    this.btnPwaInstall.addEventListener('click', () => callbacks.onInstallPwa?.());
     this.btnAutoHighlight.addEventListener('click', () => callbacks.onToggleAutoHighlight?.());
     this.btnHlSkip.addEventListener('click', () => callbacks.onHighlightSkip?.());
     this.btnHlInspect.addEventListener('click', () => callbacks.onHighlightInspect?.());
@@ -648,7 +653,7 @@ export class HudController {
     if (snapshot.phase === 'match_over' && snapshot.winner) {
       const won = snapshot.winner === 'player';
       this.matchCard.classList.toggle('defeat', !won);
-      this.matchResultTitle.textContent = won ? '比賽勝利 · VICTORY' : '比賽結束 · DEFEAT';
+      this.matchResultTitle.textContent = won ? '單打勝利' : '單打落敗';
       this.matchResultSets.textContent =
         snapshot.completedGames.map((g) => `${g.player}-${g.opponent}`).join('  ·  ') ||
         `${snapshot.playerPoints}-${snapshot.opponentPoints}`;
@@ -787,6 +792,11 @@ export class HudController {
     this.mobileWelcomeEl.classList.toggle('hidden', !visible);
   }
 
+  public setPwaInstallAvailable(available: boolean): void {
+    this.btnPwaInstall.classList.toggle('hidden', !available);
+    this.btnMwInstall.classList.toggle('hidden', !available);
+  }
+
   public setAutoHighlightEnabled(enabled: boolean): void {
     this.btnAutoHighlight.classList.toggle('active', enabled);
     this.btnAutoHighlight.textContent = enabled ? '精彩回放：開' : '精彩回放：關';
@@ -812,10 +822,10 @@ export class HudController {
       this.chargeTrackEl.classList.remove('hidden');
       this.chargeFillEl.style.width = `${Math.round(ctx.charge01 * 100)}%`;
       this.chargeLabelEl.textContent = ctx.inSweetWindow
-        ? '甜區就緒 · 立即放開出拍！'
+        ? '甜區就緒 · 放開'
         : ctx.mode === 'smash_chance'
-          ? '蓄力跳殺架拍中… 到點自動轟出'
-          : '蓄力架拍中… 放開即可擊球';
+          ? '跳殺蓄力中'
+          : '蓄力架拍中';
       this.chargeTimerEl.textContent = `${Math.round(ctx.charge01 * 100)}%`;
       return;
     }
@@ -837,21 +847,21 @@ export class HudController {
 
       if (ctx.sweetSpotState === 'super_smash') {
         this.chargeMeterEl.className = 'charge-meter timing-super';
-        this.chargeLabelEl.textContent = '⚡ 超級甜區 · 立即扣殺！';
+        this.chargeLabelEl.textContent = '超級甜區 · 扣殺';
       } else if (ctx.sweetSpotState === 'sweet_spot') {
         this.chargeMeterEl.className = 'charge-meter timing-sweet';
-        this.chargeLabelEl.textContent = '甜區命中窗口 · 出拍！';
+        this.chargeLabelEl.textContent = '甜區出拍';
       } else if (ctx.sweetSpotState === 'late') {
         this.chargeMeterEl.className = 'charge-meter timing-late';
-        this.chargeLabelEl.textContent = '球點偏低 · 快挑球 / 護網';
+        this.chargeLabelEl.textContent = '球點偏低 · 快挑';
       } else if (ctx.mode === 'smash_chance') {
         this.chargeMeterEl.className = 'charge-meter timing-approaching chance-smash';
         this.chargeLabelEl.textContent = isTouchMode
-          ? '殺球機會 · 按住「殺 / 平抽」跳殺'
-          : '殺球機會 · 按住 右鍵 / K / E 跳殺';
+          ? '殺球機會 · 按住蓄力'
+          : '殺球機會 · 按住右鍵 / K / E';
       } else {
         this.chargeMeterEl.className = 'charge-meter timing-approaching';
-        this.chargeLabelEl.textContent = '等指示條進入青色甜區';
+        this.chargeLabelEl.textContent = '等待青色甜區';
       }
       return;
     }
@@ -861,8 +871,8 @@ export class HudController {
       this.chargeTrackEl.classList.add('hidden');
       this.chargeTimerEl.textContent = '';
       this.chargeLabelEl.textContent = isTouchMode
-        ? '殺球機會 · 按住「殺 / 平抽」或「智能」跳殺'
-        : '殺球機會 · 按住 右鍵 / K / E 蓄力跳殺';
+        ? '殺球機會 · 按住蓄力'
+        : '殺球機會 · 按住右鍵 / K / E';
       return;
     }
 
@@ -1043,14 +1053,14 @@ export class HudController {
   public setAudioState(unlocked: boolean, muted: boolean, volume01: number): void {
     this.sliderVolume.value = String(Math.round(volume01 * 100));
     if (muted) {
-      this.btnAudio.textContent = '音效：靜音 🔇 (M)';
+      this.btnAudio.textContent = '音效：靜音 (M)';
       this.btnAudio.classList.remove('highlight', 'active');
     } else if (!unlocked) {
-      this.btnAudio.textContent = '開啟音效 🔇 (M)';
+      this.btnAudio.textContent = '開啟音效 (M)';
       this.btnAudio.classList.add('highlight');
       this.btnAudio.classList.remove('active');
     } else {
-      this.btnAudio.textContent = '音效：開啟 🔊 (M)';
+      this.btnAudio.textContent = '音效：開 (M)';
       this.btnAudio.classList.add('active');
       this.btnAudio.classList.remove('highlight');
     }

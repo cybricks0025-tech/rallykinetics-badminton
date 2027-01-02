@@ -1,4 +1,5 @@
 import type { ShotIntent } from '../character/PlayerController.ts';
+import { TOUCH_STICK_TUNING } from './InputManager.ts';
 
 export interface TouchControlsCallbacks {
   onStickMove: (x: number, z: number) => void;
@@ -175,9 +176,14 @@ export class TouchControls {
     this.rotateOverlay.classList.toggle('hidden', !shouldShow);
   }
 
+  public getStickTuning() {
+    return TOUCH_STICK_TUNING;
+  }
+
   private resetStick(): void {
     this.stickPointerId = null;
-    this.stickBase.classList.remove('active');
+    this.stickBase.classList.remove('active', 'dir-up', 'dir-down', 'dir-left', 'dir-right');
+    this.stickKnob.classList.remove('engaged');
     this.stickBase.style.left = '';
     this.stickBase.style.top = '';
     this.stickBase.style.bottom = '';
@@ -203,10 +209,10 @@ export class TouchControls {
       const rawY = e.clientY - rect.top;
       const baseW = this.stickBase.offsetWidth || 118;
       const halfBase = baseW * 0.5;
-      this.stickMaxRadius = Math.max(34, halfBase * 0.78);
-      const padX = halfBase + 8;
-      const padTop = halfBase + 8;
-      const padBottom = halfBase + 16;
+      this.stickMaxRadius = Math.max(38, Math.min(54, halfBase * 0.84));
+      const padX = halfBase + 14;
+      const padTop = halfBase + 10;
+      const padBottom = halfBase + 22;
       const cx = Math.max(padX, Math.min(rect.width - padX, rawX));
       const cy = Math.max(padTop, Math.min(rect.height - padBottom, rawY));
 
@@ -242,15 +248,55 @@ export class TouchControls {
   }
 
   private updateStickFromPoint(clientX: number, clientY: number): void {
-    const dx = clientX - this.stickOriginX;
-    const dy = clientY - this.stickOriginY;
-    const dist = Math.hypot(dx, dy);
+    let dx = clientX - this.stickOriginX;
+    let dy = clientY - this.stickOriginY;
+    let dist = Math.hypot(dx, dy);
     const maxR = this.stickMaxRadius;
+
+    // Gentle floating-stick follow past 1.32× max radius for snappy direction reversals
+    const followLimit = maxR * 1.32;
+    if (dist > followLimit) {
+      const rect = this.stickZone.getBoundingClientRect();
+      const baseW = this.stickBase.offsetWidth || 118;
+      const halfBase = baseW * 0.5;
+      const padX = halfBase + 14;
+      const padTop = halfBase + 10;
+      const padBottom = halfBase + 22;
+      const shift = dist - followLimit;
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const nextCx = Math.max(
+        padX,
+        Math.min(rect.width - padX, this.stickOriginX - rect.left + nx * shift)
+      );
+      const nextCy = Math.max(
+        padTop,
+        Math.min(rect.height - padBottom, this.stickOriginY - rect.top + ny * shift)
+      );
+      this.stickOriginX = rect.left + nextCx;
+      this.stickOriginY = rect.top + nextCy;
+      this.stickBase.style.left = `${nextCx - halfBase}px`;
+      this.stickBase.style.top = `${nextCy - halfBase}px`;
+      dx = clientX - this.stickOriginX;
+      dy = clientY - this.stickOriginY;
+      dist = Math.hypot(dx, dy);
+    }
+
     const scale = dist > maxR ? maxR / dist : 1;
     const clampedX = dx * scale;
     const clampedY = dy * scale;
+    const normX = clampedX / maxR;
+    const normY = clampedY / maxR;
+    const engaged = Math.hypot(normX, normY) >= TOUCH_STICK_TUNING.deadzone;
+
+    this.stickKnob.classList.toggle('engaged', engaged);
+    this.stickBase.classList.toggle('dir-up', engaged && normY < -0.35);
+    this.stickBase.classList.toggle('dir-down', engaged && normY > 0.35);
+    this.stickBase.classList.toggle('dir-left', engaged && normX < -0.35);
+    this.stickBase.classList.toggle('dir-right', engaged && normX > 0.35);
+
     this.stickKnob.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0px)`;
-    this.callbacks.onStickMove(clampedX / maxR, clampedY / maxR);
+    this.callbacks.onStickMove(normX, normY);
   }
 
   private bindShotButton(btn: HTMLElement, intent: ShotIntent): void {

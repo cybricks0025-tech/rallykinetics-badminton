@@ -6,7 +6,12 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="theme-color" content="#090e17" />
+    <meta name="apple-mobile-web-app-title" content="RallyKinetics" />
+    <meta name="theme-color" content="#060b14" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
     <title>RallyKinetics — 擬真 3D 羽球 21 分制單打</title>
   </head>
   <body>
@@ -230,6 +235,7 @@
             <button id="btn-dynamic-cam" class="active" title="切換 BWF 轉播鏡頭動態跟隨">動態鏡頭：開</button>
             <button id="btn-poselab" title="打開動作檢視室">動作檢視</button>
             <button id="btn-mocap" title="匯入 3D 角色 (.glb) 與影片動捕動畫">模型 / 動捕</button>
+            <button id="btn-pwa-install" type="button" class="hidden" title="安裝到主畫面並支援離線快取">安裝 App</button>
           </div>
         </div>
       </section>
@@ -395,8 +401,8 @@
       <!-- Match Result Modal (Best of 3 / 21-Point Singles) -->
       <div id="match-result-modal" class="match-modal hidden">
         <div class="match-card">
-          <div id="match-result-kicker" class="match-kicker">BWF SINGLES RESULT</div>
-          <h2 id="match-result-title" class="match-title">比賽勝利 VICTORY</h2>
+          <div class="match-kicker">BWF SINGLES RESULT</div>
+          <h2 id="match-result-title" class="match-title">單打賽果</h2>
           <div id="match-result-sets" class="match-sets">21-15 · 21-18</div>
           <div id="match-result-opp" class="match-opp-meta">對戰 AI：進攻重扣 · 標準</div>
           <div class="match-stats-grid">
@@ -593,12 +599,13 @@
             <span id="mw-title" class="mw-title">RALLYKINETICS</span>
             <span class="mw-ver">21分制</span>
           </div>
-          <div class="mw-subtitle">擬真 3D 羽球 · 觸控對打</div>
-          <p class="mw-hint">左手推搖桿跑位，右手按住蓄力或點按擊球。<br />等底部指示條進入青色甜區再出拍。</p>
+          <div class="mw-subtitle">擬真 3D 羽球 · 橫向觸控</div>
+          <p class="mw-hint">左手搖桿跑位，右手按住蓄力；指示條進青區出拍。</p>
           <div class="mw-actions">
             <button id="btn-mw-manual" type="button" class="mw-btn-primary">搖桿對打</button>
             <button id="btn-mw-assist" type="button" class="mw-btn">輔助跑位</button>
             <button id="btn-mw-demo" type="button" class="mw-btn">半速示範</button>
+            <button id="btn-mw-install" type="button" class="mw-btn hidden">安裝 App</button>
           </div>
         </div>
       </div>

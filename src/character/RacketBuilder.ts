@@ -32,33 +32,36 @@ export interface RacketAssembly {
 }
 
 function createStringBedTexture(): CanvasTexture {
-  const size = 256;
+  const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, size, size);
 
-  ctx.strokeStyle = 'rgba(248, 250, 252, 0.72)';
-  ctx.lineWidth = 2;
-  const lines = 16;
+  const lines = 22;
   const step = size / lines;
+  // Crisp main & cross braided strings with subtle dual-tone crossings
   for (let i = 1; i < lines; i++) {
     const p = i * step;
+    ctx.strokeStyle = 'rgba(241, 245, 249, 0.78)';
+    ctx.lineWidth = 2.8;
     ctx.beginPath();
     ctx.moveTo(p, 0);
     ctx.lineTo(p, size);
     ctx.stroke();
 
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.72)';
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
     ctx.moveTo(0, p);
     ctx.lineTo(size, p);
     ctx.stroke();
   }
 
-  // Iconic subtle stencil logo stripe on strings
-  ctx.strokeStyle = 'rgba(14, 165, 233, 0.55)';
-  ctx.lineWidth = 8;
+  // Crisp subtle stencil logo stripe on strings
+  ctx.strokeStyle = 'rgba(14, 165, 233, 0.62)';
+  ctx.lineWidth = 14;
   ctx.beginPath();
   ctx.arc(size * 0.5, size * 0.52, size * 0.22, 0, Math.PI * 2);
   ctx.stroke();
@@ -66,6 +69,97 @@ function createStringBedTexture(): CanvasTexture {
   const tex = new CanvasTexture(canvas);
   tex.colorSpace = SRGBColorSpace;
   return tex;
+}
+
+/** 256×256 spiral PU overgrip wrap texture + bump map for close-up handle realism. */
+function createOvergripTexture(): { map: CanvasTexture; bumpMap: CanvasTexture } {
+  const size = 256;
+  const cCanvas = document.createElement('canvas');
+  cCanvas.width = size;
+  cCanvas.height = size;
+  const cCtx = cCanvas.getContext('2d')!;
+  cCtx.fillStyle = '#e5e7eb';
+  cCtx.fillRect(0, 0, size, size);
+
+  const bCanvas = document.createElement('canvas');
+  bCanvas.width = size;
+  bCanvas.height = size;
+  const bCtx = bCanvas.getContext('2d')!;
+  bCtx.fillStyle = 'rgb(138,138,138)';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Diagonal overlapping spiral wrap seams
+  for (let y = -size; y < size * 2; y += 36) {
+    cCtx.strokeStyle = 'rgba(15, 23, 42, 0.34)';
+    cCtx.lineWidth = 4;
+    cCtx.beginPath();
+    cCtx.moveTo(0, y);
+    cCtx.lineTo(size, y + 64);
+    cCtx.stroke();
+
+    cCtx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    cCtx.lineWidth = 2;
+    cCtx.beginPath();
+    cCtx.moveTo(0, y + 3);
+    cCtx.lineTo(size, y + 67);
+    cCtx.stroke();
+
+    bCtx.strokeStyle = 'rgb(64,64,64)';
+    bCtx.lineWidth = 4.5;
+    bCtx.beginPath();
+    bCtx.moveTo(0, y);
+    bCtx.lineTo(size, y + 64);
+    bCtx.stroke();
+  }
+
+  // Fine tactile PU micro-pores
+  let seed = 918273;
+  const next = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 1800; i++) {
+    const px = next() * size;
+    const py = next() * size;
+    cCtx.fillStyle = 'rgba(15,23,42,0.06)';
+    cCtx.fillRect(px, py, 2, 2);
+    bCtx.fillStyle = 'rgb(104,104,104)';
+    bCtx.fillRect(px, py, 2, 2);
+  }
+
+  const map = new CanvasTexture(cCanvas);
+  map.colorSpace = SRGBColorSpace;
+  const bumpMap = new CanvasTexture(bCanvas);
+  return { map, bumpMap };
+}
+
+/** 128×128 3K diagonal carbon-fiber weave map + roughness map for shaft, T-joint & butt cap. */
+function createCarbonWeaveTexture(): { map: CanvasTexture; roughnessMap: CanvasTexture } {
+  const size = 128;
+  const cCanvas = document.createElement('canvas');
+  cCanvas.width = size;
+  cCanvas.height = size;
+  const cCtx = cCanvas.getContext('2d')!;
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = size;
+  rCanvas.height = size;
+  const rCtx = rCanvas.getContext('2d')!;
+
+  const cell = 8;
+  for (let y = 0; y < size; y += cell) {
+    for (let x = 0; x < size; x += cell) {
+      const diag = ((x / cell + y / cell) & 1) === 0;
+      cCtx.fillStyle = diag ? '#e2e8f0' : '#8b95a5';
+      cCtx.fillRect(x, y, cell, cell);
+      rCtx.fillStyle = diag ? 'rgb(64,64,64)' : 'rgb(112,112,112)';
+      rCtx.fillRect(x, y, cell, cell);
+    }
+  }
+
+  const map = new CanvasTexture(cCanvas);
+  map.colorSpace = SRGBColorSpace;
+  const roughnessMap = new CanvasTexture(rCanvas);
+  return { map, roughnessMap };
 }
 
 /**
@@ -82,7 +176,15 @@ export function buildDetailedRacket(isOpponent = false): RacketAssembly {
   handlePivot.name = 'racketHandlePivot';
   root.add(handlePivot);
 
-  const gripMat = new MeshStandardMaterial({ color: '#1e293b', roughness: 0.88 });
+  const gripMaps = createOvergripTexture();
+  const carbonMaps = createCarbonWeaveTexture();
+  const gripMat = new MeshStandardMaterial({
+    color: '#1e293b',
+    map: gripMaps.map,
+    bumpMap: gripMaps.bumpMap,
+    bumpScale: 0.0025,
+    roughness: 0.86,
+  });
   const greenBevelMat = new MeshStandardMaterial({
     color: '#22c55e',
     emissive: '#15803d',
@@ -97,8 +199,10 @@ export function buildDetailedRacket(isOpponent = false): RacketAssembly {
   });
   const carbonMat = new MeshStandardMaterial({
     color: isOpponent ? '#334155' : '#0f172a',
-    roughness: 0.3,
-    metalness: 0.65,
+    map: carbonMaps.map,
+    roughnessMap: carbonMaps.roughnessMap,
+    roughness: 0.92,
+    metalness: 0.68,
   });
   const frameMat = new MeshStandardMaterial({
     color: isOpponent ? '#f97316' : '#0ea5e9',

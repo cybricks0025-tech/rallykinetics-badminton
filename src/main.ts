@@ -75,7 +75,16 @@ const videoTracker = new VideoPoseTracker();
 const replay = new ReplaySystem();
 const autoDemo = new AutoDemoPilot();
 const bioOverlay = new BiomechanicsOverlay(scene);
-const isMobileQuery = new URLSearchParams(window.location.search).get('mobile') === '1';
+const urlParams = new URLSearchParams(window.location.search);
+const isMobileQuery = urlParams.get('mobile') === '1';
+const isPwaSource = urlParams.get('source') === 'pwa';
+const showMobileWelcome = isMobileQuery || (isPwaSource && TouchControls.shouldAutoEnable());
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
 
 let slowMoIdx = 0;
 let isPaused = false;
@@ -888,6 +897,13 @@ hud = new HudController({
       hud.showToast('半速示範中', '½× 慢動作觀察雙邊步法與擊球動作', 'info');
     }
   },
+  onInstallPwa: () => {
+    if (!deferredInstallPrompt) return;
+    const promptEvent = deferredInstallPrompt;
+    deferredInstallPrompt = null;
+    hud.setPwaInstallAvailable(false);
+    void promptEvent.prompt().catch(() => {});
+  },
   onToggleAutoHighlight: toggleAutoHighlight,
   onHighlightSkip: exitReplay,
   onHighlightInspect: promoteHighlightToManual,
@@ -1147,9 +1163,9 @@ hud.setSlowMoLabel(SLOW_MO_LEVELS[slowMoIdx]);
 hud.setQuickSpeedLabel(SLOW_MO_LEVELS[slowMoIdx]);
 refreshAudioHud();
 
-// Initialize mobile landscape touch mode from ?mobile=1, saved preference, or coarse-pointer auto-detect
-let initialTouch = isMobileQuery || TouchControls.shouldAutoEnable();
-if (!isMobileQuery) {
+// Initialize mobile landscape touch mode from ?mobile=1, PWA phone launch, saved pref, or coarse pointer
+let initialTouch = showMobileWelcome || TouchControls.shouldAutoEnable();
+if (!showMobileWelcome) {
   try {
     const saved = localStorage.getItem(TOUCH_PREF_KEY);
     if (saved === '1') initialTouch = true;
@@ -1159,7 +1175,26 @@ if (!isMobileQuery) {
   }
 }
 setTouchMode(initialTouch, false);
-hud.setMobileWelcomeVisible(isMobileQuery);
+hud.setMobileWelcomeVisible(showMobileWelcome);
+
+// PWA install prompt & offline service worker registration
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e as BeforeInstallPromptEvent;
+  hud.setPwaInstallAvailable(true);
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  hud.setPwaInstallAvailable(false);
+  hud.showToast('已安裝 RallyKinetics', '可從主畫面全螢幕離線開啟', 'in');
+});
+if ('serviceWorker' in navigator && (import.meta.env.PROD || urlParams.get('sw') === '1')) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('./sw.js').catch((err) => {
+      console.warn('[PWA] Service worker registration failed:', err);
+    });
+  });
+}
 
 // Initialize Sweet-Spot Timing System preference (default ON)
 let initialSweetSpot = true;

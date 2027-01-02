@@ -1895,7 +1895,7 @@ export class GlbHumanoidRig implements ICharacterRig {
         const mat = m as MeshStandardMaterial;
         const prevCacheKey = mat.customProgramCacheKey?.bind(mat);
         mat.customProgramCacheKey = () =>
-          `${prevCacheKey ? prevCacheKey() : ''}_rk_kit_v1_${isOpponent ? 'o' : 'p'}`;
+          `${prevCacheKey ? prevCacheKey() : ''}_rk_kit_v2_${isOpponent ? 'o' : 'p'}`;
         mat.onBeforeCompile = (shader) => {
           shader.uniforms.uKitBase = this.kitUniforms.uKitBase;
           shader.uniforms.uKitTop = this.kitUniforms.uKitTop;
@@ -1944,6 +1944,8 @@ if (vKitMask > 0.01) {
   float shoulderBand = smoothstep(1.41, 1.44, vKitY) * (1.0 - smoothstep(1.46, 1.49, vKitY));
   float accentMask = clamp(max(centerStripe * 0.78, max(sidePiping * 0.9, shoulderBand * 0.65)), 0.0, 1.0);
   kitCol = mix(kitCol, uKitAccent, accentMask);
+  float weave = (sin(vKitX * 260.0) * sin(vKitY * 260.0)) * 0.032;
+  kitCol *= (1.0 + weave);
   diffuseColor.rgb = mix(diffuseColor.rgb, kitCol * shade, kitW);
 }`
             );

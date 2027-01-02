@@ -151,15 +151,16 @@ function createArenaEnvironment(renderer: WebGLRenderer): ReturnType<PMREMGenera
 }
 
 /**
- * Generates high-resolution 1024×1024 PBR maps (albedo, roughness, bump) for the BWF PVC court mat,
- * including longitudinal roll seams, micro pebble grain, and subtle polished center-court sheen.
+ * Generates high-resolution 2048×2048 PBR maps (albedo, roughness, bump) for the BWF PVC court mat,
+ * including longitudinal roll seams, fast ImageData diamond/pebble grain, subtle shoe scuff arcs,
+ * and polished center-court sheen contrast.
  */
 function createCourtMatMaps(anisotropy: number): {
   map: CanvasTexture;
   roughnessMap: CanvasTexture;
   bumpMap: CanvasTexture;
 } {
-  const size = 1024;
+  const size = 2048;
   const rng = seededRng(20261231);
 
   const colorCanvas = document.createElement('canvas');
@@ -185,12 +186,12 @@ function createCourtMatMaps(anisotropy: number): {
     cCtx.fillStyle = stripColors[s % stripColors.length];
     cCtx.fillRect(s * stripW, 0, stripW, size);
 
-    // Subtle welded seam line between PVC strips
+    // Subtle heat-welded seam line between PVC strips
     if (s > 0) {
-      cCtx.fillStyle = 'rgba(4, 34, 24, 0.32)';
-      cCtx.fillRect(s * stripW - 1, 0, 2, size);
-      cCtx.fillStyle = 'rgba(130, 230, 195, 0.08)';
-      cCtx.fillRect(s * stripW + 1, 0, 1, size);
+      cCtx.fillStyle = 'rgba(4, 34, 24, 0.34)';
+      cCtx.fillRect(s * stripW - 2, 0, 3, size);
+      cCtx.fillStyle = 'rgba(130, 230, 195, 0.10)';
+      cCtx.fillRect(s * stripW + 1, 0, 2, size);
     }
   }
 
@@ -198,10 +199,10 @@ function createCourtMatMaps(anisotropy: number): {
   rCtx.fillStyle = 'rgb(163,163,163)';
   rCtx.fillRect(0, 0, size, size);
 
-  // Higher-contrast center-court polished footwork sheen bands (roughness ~0.30-0.36 -> 78-92/255)
+  // Higher-contrast center-court polished footwork sheen bands (roughness ~0.29-0.36 -> 74-92/255)
   const sheenGrad = rCtx.createRadialGradient(size * 0.5, size * 0.5, size * 0.05, size * 0.5, size * 0.5, size * 0.48);
-  sheenGrad.addColorStop(0, 'rgba(78,78,78,0.84)');
-  sheenGrad.addColorStop(0.50, 'rgba(104,104,104,0.52)');
+  sheenGrad.addColorStop(0, 'rgba(74,74,74,0.88)');
+  sheenGrad.addColorStop(0.50, 'rgba(102,102,102,0.56)');
   sheenGrad.addColorStop(1, 'rgba(176,176,176,0)');
   rCtx.fillStyle = sheenGrad;
   rCtx.fillRect(0, 0, size, size);
@@ -209,7 +210,7 @@ function createCourtMatMaps(anisotropy: number): {
   // Matte footwork grip zones near service boxes & net corners for realistic PVC wear contrast
   for (const [gx, gy] of [[0.32, 0.25], [0.68, 0.25], [0.32, 0.75], [0.68, 0.75]]) {
     const wear = rCtx.createRadialGradient(size * gx, size * gy, size * 0.02, size * gx, size * gy, size * 0.16);
-    wear.addColorStop(0, 'rgba(182,182,182,0.55)');
+    wear.addColorStop(0, 'rgba(186,186,186,0.58)');
     wear.addColorStop(1, 'rgba(163,163,163,0)');
     rCtx.fillStyle = wear;
     rCtx.fillRect(0, 0, size, size);
@@ -219,31 +220,94 @@ function createCourtMatMaps(anisotropy: number): {
   bCtx.fillStyle = 'rgb(128,128,128)';
   bCtx.fillRect(0, 0, size, size);
 
-  // Fine matte rubber pebble grain & micro specular variation
-  for (let i = 0; i < 22000; i++) {
-    const x = rng() * size;
-    const y = rng() * size;
-    const sz = rng() > 0.85 ? 2 : 1.3;
-    const bright = rng() > 0.5;
+  // Crisp embossed diamond/pebble grain via direct ImageData (fast & zero blurry scaling)
+  const canUseImageData =
+    typeof cCtx.getImageData === 'function' &&
+    typeof cCtx.putImageData === 'function' &&
+    typeof rCtx.getImageData === 'function' &&
+    typeof bCtx.getImageData === 'function';
+  const cImg = canUseImageData ? cCtx.getImageData(0, 0, size, size) : null;
+  const rImg = canUseImageData ? rCtx.getImageData(0, 0, size, size) : null;
+  const bImg = canUseImageData ? bCtx.getImageData(0, 0, size, size) : null;
+  if (cImg?.data && rImg?.data && bImg?.data) {
+    const cd = cImg.data;
+    const rd = rImg.data;
+    const bd = bImg.data;
+    let seed = 0x51a9c3d7;
+    const nextRand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed & 255;
+    };
+    // Subtle 4px embossed PVC pebble micro-relief + fine per-texel speckle
+    for (let y = 0; y < size; y++) {
+      const yCell = y & 7;
+      const dy = yCell - 3.5;
+      for (let x = 0; x < size; x++) {
+        const idx = (y * size + x) * 4;
+        const xCell = ((y & 8) ? x + 4 : x) & 7;
+        const dx = xCell - 3.5;
+        const pebble = 1 - Math.min(1, (dx * dx + dy * dy) / 14);
+        const n = nextRand() - 128;
 
-    const ca = 0.015 + rng() * 0.032;
-    cCtx.fillStyle = bright ? `rgba(210,255,235,${ca})` : `rgba(2,28,20,${ca})`;
-    cCtx.fillRect(x, y, sz, sz);
+        const cDelta = Math.round(n * 0.032 + (pebble - 0.35) * 4.5);
+        cd[idx] = Math.max(0, Math.min(255, cd[idx] + cDelta));
+        cd[idx + 1] = Math.max(0, Math.min(255, cd[idx + 1] + cDelta + (pebble > 0.6 ? 1 : 0)));
+        cd[idx + 2] = Math.max(0, Math.min(255, cd[idx + 2] + cDelta));
 
-    const rv = bright ? 185 : 148;
-    rCtx.fillStyle = `rgba(${rv},${rv},${rv},0.22)`;
-    rCtx.fillRect(x, y, sz, sz);
+        const rDelta = Math.round(n * 0.08 - (pebble - 0.35) * 14);
+        const rv = Math.max(64, Math.min(218, rd[idx] + rDelta));
+        rd[idx] = rv;
+        rd[idx + 1] = rv;
+        rd[idx + 2] = rv;
 
-    const bv = bright ? 162 : 94;
-    bCtx.fillStyle = `rgba(${bv},${bv},${bv},0.42)`;
-    bCtx.fillRect(x, y, sz, sz);
+        const bv = Math.max(48, Math.min(212, 128 + Math.round((pebble - 0.35) * 44 + n * 0.14)));
+        bd[idx] = bv;
+        bd[idx + 1] = bv;
+        bd[idx + 2] = bv;
+      }
+    }
+    cCtx.putImageData(cImg, 0, 0);
+    rCtx.putImageData(rImg, 0, 0);
+    bCtx.putImageData(bImg, 0, 0);
   }
+
+  // Subtle welded seam depression into bump & roughness maps
+  for (let s = 1; s < strips; s++) {
+    const sx = s * stripW;
+    bCtx.fillStyle = 'rgb(88,88,88)';
+    bCtx.fillRect(sx - 2, 0, 4, size);
+    rCtx.fillStyle = 'rgb(198,198,198)';
+    rCtx.fillRect(sx - 2, 0, 4, size);
+  }
+
+  // Faint non-marking rubber court-shoe scuff arcs near the T-junction & rear corners
+  cCtx.save();
+  cCtx.lineCap = 'round';
+  for (let i = 0; i < 42; i++) {
+    const cluster = i % 3;
+    const cx = cluster === 0 ? size * (0.38 + rng() * 0.24) : cluster === 1 ? size * (0.18 + rng() * 0.22) : size * (0.60 + rng() * 0.22);
+    const cy = i % 2 === 0 ? size * (0.20 + rng() * 0.24) : size * (0.56 + rng() * 0.24);
+    const ang = rng() * Math.PI * 2;
+    const rad = 18 + rng() * 34;
+    cCtx.strokeStyle = `rgba(215, 245, 232, ${(0.02 + rng() * 0.03).toFixed(3)})`;
+    cCtx.lineWidth = 2 + rng() * 2.5;
+    cCtx.beginPath();
+    cCtx.arc(cx, cy, rad, ang, ang + 0.35 + rng() * 0.45);
+    cCtx.stroke();
+
+    rCtx.strokeStyle = 'rgba(112, 112, 112, 0.28)';
+    rCtx.lineWidth = 3;
+    rCtx.beginPath();
+    rCtx.arc(cx, cy, rad, ang, ang + 0.35 + rng() * 0.45);
+    rCtx.stroke();
+  }
+  cCtx.restore();
 
   // Soft overhead highlight warmth gradient so court center glows subtly
   const lightGrad = cCtx.createRadialGradient(size * 0.5, size * 0.5, size * 0.06, size * 0.5, size * 0.5, size * 0.58);
   lightGrad.addColorStop(0, 'rgba(140, 255, 210, 0.08)');
   lightGrad.addColorStop(0.6, 'rgba(14, 110, 80, 0)');
-  lightGrad.addColorStop(1, 'rgba(2, 22, 16, 0.16)');
+  lightGrad.addColorStop(1, 'rgba(2, 22, 16, 0.18)');
   cCtx.fillStyle = lightGrad;
   cCtx.fillRect(0, 0, size, size);
 
@@ -260,74 +324,116 @@ function createCourtMatMaps(anisotropy: number): {
   return { map, roughnessMap, bumpMap };
 }
 
-/** Procedural BWF teal-blue apron surround texture with subtle painted COURT 1 stencil. */
-function createApronTexture(anisotropy: number): CanvasTexture {
-  const w = 1024;
-  const h = 1024;
+/** Procedural 2048×2048 BWF teal-blue apron surround PBR maps (anti-slip grain + crisp COURT 1 stencil). */
+function createApronMaps(anisotropy: number): {
+  map: CanvasTexture;
+  roughnessMap: CanvasTexture;
+  bumpMap: CanvasTexture;
+} {
+  const w = 2048;
+  const h = 2048;
+  const rw = 1024;
+  const rh = 1024;
   const rng = seededRng(88421);
+
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
   const grad = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.15, w * 0.5, h * 0.5, w * 0.65);
-  grad.addColorStop(0, '#104970');
+  grad.addColorStop(0, '#104a72');
   grad.addColorStop(0.7, '#0c3959');
-  grad.addColorStop(1, '#082740');
+  grad.addColorStop(1, '#07243b');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  for (let i = 0; i < 12000; i++) {
-    const x = rng() * w;
-    const y = rng() * h;
-    ctx.fillStyle = rng() > 0.5 ? 'rgba(180,225,255,0.025)' : 'rgba(2,12,24,0.04)';
-    ctx.fillRect(x, y, 2, 2);
-  }
+  // Subtle tile / roll seam grid for architectural realism
+  ctx.fillStyle = 'rgba(4, 18, 34, 0.22)';
+  for (let x = 256; x < w; x += 256) ctx.fillRect(x - 1, 0, 2, h);
+  ctx.fillStyle = 'rgba(186, 230, 253, 0.04)';
+  for (let x = 256; x < w; x += 256) ctx.fillRect(x + 1, 0, 1, h);
 
   // Diagonal tournament graphic chevrons along outer apron edges
-  ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.09)';
   for (let i = 0; i < 6; i++) {
-    const y = 140 + i * 150;
+    const y = 280 + i * 300;
     ctx.beginPath();
     ctx.moveTo(0, y);
-    ctx.lineTo(54, y + 36);
-    ctx.lineTo(54, y + 72);
-    ctx.lineTo(0, y + 36);
+    ctx.lineTo(108, y + 72);
+    ctx.lineTo(108, y + 144);
+    ctx.lineTo(0, y + 72);
     ctx.closePath();
     ctx.fill();
 
     ctx.beginPath();
     ctx.moveTo(w, y);
-    ctx.lineTo(w - 54, y + 36);
-    ctx.lineTo(w - 54, y + 72);
-    ctx.lineTo(w, y + 36);
+    ctx.lineTo(w - 108, y + 72);
+    ctx.lineTo(w - 108, y + 144);
+    ctx.lineTo(w, y + 72);
     ctx.closePath();
     ctx.fill();
   }
 
   // Crisp subtle COURT 1 lettering near BOTH far and near apron edges
   ctx.save();
-  ctx.fillStyle = 'rgba(224, 242, 254, 0.28)';
-  ctx.font = '800 30px system-ui, -apple-system, sans-serif';
+  ctx.fillStyle = 'rgba(224, 242, 254, 0.30)';
+  ctx.font = '800 58px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('COURT 1  ·  WORLD TOUR SUPER 1000', w / 2, h * 0.044);
   ctx.fillText('COURT 1  ·  RALLYKINETICS OPEN', w / 2, h * 0.956);
-  ctx.fillStyle = 'rgba(52, 211, 153, 0.28)';
-  ctx.font = '900 44px system-ui, -apple-system, sans-serif';
-  ctx.fillText('01', 90, h * 0.06);
-  ctx.fillText('01', w - 90, h * 0.94);
+  ctx.fillStyle = 'rgba(52, 211, 153, 0.30)';
+  ctx.font = '900 84px system-ui, -apple-system, sans-serif';
+  ctx.fillText('01', 180, h * 0.06);
+  ctx.fillText('01', w - 180, h * 0.94);
   ctx.restore();
 
-  const tex = new CanvasTexture(canvas);
-  tex.colorSpace = SRGBColorSpace;
-  tex.anisotropy = anisotropy;
-  return tex;
+  // Roughness & anti-slip bump maps (1024×1024)
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = rw;
+  roughCanvas.height = rh;
+  const rCtx = roughCanvas.getContext('2d')!;
+  rCtx.fillStyle = 'rgb(148,148,148)';
+  rCtx.fillRect(0, 0, rw, rh);
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = rw;
+  bumpCanvas.height = rh;
+  const bCtx = bumpCanvas.getContext('2d')!;
+  bCtx.fillStyle = 'rgb(128,128,128)';
+  bCtx.fillRect(0, 0, rw, rh);
+
+  for (let i = 0; i < 16000; i++) {
+    const x = rng() * rw;
+    const y = rng() * rh;
+    const bright = rng() > 0.5;
+    rCtx.fillStyle = bright ? 'rgba(176,176,176,0.28)' : 'rgba(122,122,122,0.28)';
+    rCtx.fillRect(x, y, 2, 2);
+    bCtx.fillStyle = bright ? 'rgba(164,164,164,0.40)' : 'rgba(92,92,92,0.40)';
+    bCtx.fillRect(x, y, 2, 2);
+  }
+
+  // Painted roll seams into bump map
+  bCtx.fillStyle = 'rgb(96,96,96)';
+  for (let x = 128; x < rw; x += 128) bCtx.fillRect(x, 0, 2, rh);
+
+  const map = new CanvasTexture(canvas);
+  map.colorSpace = SRGBColorSpace;
+  map.anisotropy = anisotropy;
+
+  const roughnessMap = new CanvasTexture(roughCanvas);
+  roughnessMap.anisotropy = anisotropy;
+
+  const bumpMap = new CanvasTexture(bumpCanvas);
+  bumpMap.anisotropy = anisotropy;
+
+  return { map, roughnessMap, bumpMap };
 }
 
-/** Crisp dark braided nylon net cord so the white feather shuttlecock pops clearly in front of it. */
+/** Crisp 512×512 multi-ply dark braided nylon net cord with subtle knot intersections. */
 function createNetTexture(anisotropy: number): CanvasTexture {
-  const size = 256;
+  const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -337,9 +443,9 @@ function createNetTexture(anisotropy: number): CanvasTexture {
   const cells = 10;
   const step = size / cells;
 
-  // Outer dark braided nylon cord (high contrast dark mesh makes white shuttlecock pop crisply)
-  ctx.strokeStyle = 'rgba(18, 24, 34, 0.72)';
-  ctx.lineWidth = 3.8;
+  // Outer dark braided nylon cord
+  ctx.strokeStyle = 'rgba(15, 22, 32, 0.78)';
+  ctx.lineWidth = 7.4;
   for (let i = 0; i <= cells; i++) {
     const p = i * step;
     ctx.beginPath();
@@ -353,26 +459,79 @@ function createNetTexture(anisotropy: number): CanvasTexture {
     ctx.stroke();
   }
 
-  // Subtle metallic highlight thread inside the cord
-  ctx.strokeStyle = 'rgba(203, 213, 225, 0.28)';
-  ctx.lineWidth = 1.1;
+  // Subtle multi-ply highlight fiber inside the cord
+  ctx.strokeStyle = 'rgba(203, 213, 225, 0.30)';
+  ctx.lineWidth = 2.0;
   for (let i = 0; i <= cells; i++) {
     const p = i * step;
     ctx.beginPath();
-    ctx.moveTo(p, 0);
-    ctx.lineTo(p, size);
+    ctx.moveTo(p - 1, 0);
+    ctx.lineTo(p - 1, size);
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.moveTo(0, p);
-    ctx.lineTo(size, p);
+    ctx.moveTo(0, p - 1);
+    ctx.lineTo(size, p - 1);
     ctx.stroke();
+  }
+
+  // Subtle braided knot squares at every mesh intersection
+  ctx.fillStyle = 'rgba(10, 16, 26, 0.88)';
+  for (let iy = 0; iy <= cells; iy++) {
+    for (let ix = 0; ix <= cells; ix++) {
+      ctx.fillRect(ix * step - 5, iy * step - 5, 10, 10);
+    }
   }
 
   const tex = new CanvasTexture(canvas);
   tex.wrapS = RepeatWrapping;
   tex.wrapT = RepeatWrapping;
   tex.repeat.set(18, 2.2);
+  tex.colorSpace = SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  return tex;
+}
+
+/** Stitched white canvas top net-tape texture (512×64) with double stitch lines. */
+function createNetTapeTexture(anisotropy: number): CanvasTexture {
+  const w = 512;
+  const h = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, w, h);
+
+  // Fine woven canvas crosshatch
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+  for (let x = 0; x < w; x += 6) ctx.fillRect(x, 0, 2, h);
+  ctx.fillStyle = 'rgba(100, 116, 139, 0.10)';
+  for (let y = 0; y < h; y += 6) ctx.fillRect(0, y, w, 2);
+
+  // Subtle center top-fold highlight & bottom shadow
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+  ctx.fillRect(0, 0, w, 6);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.12)';
+  ctx.fillRect(0, h - 5, w, 5);
+
+  // Double dashed stitch seams along upper & lower tape borders
+  ctx.strokeStyle = 'rgba(100, 116, 139, 0.48)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([8, 6]);
+  for (const sy of [11, h - 11]) {
+    ctx.beginPath();
+    ctx.moveTo(0, sy);
+    ctx.lineTo(w, sy);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  const tex = new CanvasTexture(canvas);
+  tex.wrapS = RepeatWrapping;
+  tex.wrapT = RepeatWrapping;
+  tex.repeat.set(6, 1);
   tex.colorSpace = SRGBColorSpace;
   tex.anisotropy = anisotropy;
   return tex;
@@ -463,18 +622,22 @@ function createLedBannerTexture(anisotropy: number): CanvasTexture {
   return tex;
 }
 
-/** Dramatic backlit championship arena backdrop panel behind the far baseline. */
+/** Dramatic backlit championship arena backdrop panel (2048×512 crisp 2× render) behind far baseline. */
 function createArenaBackdropTexture(
   anisotropy: number,
   endLabel = 'END A  ·  ARENA SHOW COURT 1',
   accentHex = '#38bdf8'
 ): CanvasTexture {
+  const cw = 2048;
+  const ch = 512;
   const w = 1024;
   const h = 256;
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = cw;
+  canvas.height = ch;
   const ctx = canvas.getContext('2d')!;
+  ctx.save();
+  if (typeof ctx.scale === 'function') ctx.scale(cw / w, ch / h);
 
   const grad = ctx.createLinearGradient(0, 0, 0, h);
   grad.addColorStop(0, '#040914');
@@ -483,10 +646,12 @@ function createArenaBackdropTexture(
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle horizontal architectural louvers
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.05)';
+  // Subtle horizontal architectural louvers with crisp top highlight edge
   for (let y = 16; y < h; y += 22) {
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.06)';
     ctx.fillRect(0, y, w, 4);
+    ctx.fillStyle = 'rgba(224, 242, 254, 0.04)';
+    ctx.fillRect(0, y, w, 1);
   }
 
   // Soft centered glow tinted by active arena end (cool cyan for End A, warm amber for End B)
@@ -503,15 +668,16 @@ function createArenaBackdropTexture(
   ctx.fillStyle = 'rgba(16, 185, 129, 0.55)';
   ctx.fillRect(0, h - 4, w, 4);
 
-  ctx.fillStyle = 'rgba(224, 242, 254, 0.34)';
+  ctx.fillStyle = 'rgba(224, 242, 254, 0.36)';
   ctx.font = '900 42px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('RALLYKINETICS   CHAMPIONSHIPS', w / 2, h * 0.48);
 
-  ctx.fillStyle = accentHex === '#f59e0b' ? 'rgba(253, 230, 138, 0.72)' : 'rgba(52, 211, 153, 0.62)';
+  ctx.fillStyle = accentHex === '#f59e0b' ? 'rgba(253, 230, 138, 0.76)' : 'rgba(52, 211, 153, 0.66)';
   ctx.font = '700 18px system-ui, -apple-system, sans-serif';
   ctx.fillText(`BWF  WORLD  TOUR   ·   ${endLabel}`, w / 2, h * 0.72);
+  ctx.restore();
 
   const tex = new CanvasTexture(canvas);
   tex.colorSpace = SRGBColorSpace;
@@ -636,9 +802,13 @@ function drawCourtsideScoreboard(
   canvas: HTMLCanvasElement,
   state: CourtsideScoreboardState
 ): void {
-  const w = canvas.width;
-  const h = canvas.height;
+  const cw = canvas.width;
+  const ch = canvas.height;
+  const w = 512;
+  const h = 256;
   const ctx = canvas.getContext('2d')!;
+  ctx.save();
+  if (typeof ctx.scale === 'function') ctx.scale(cw / w, ch / h);
 
   ctx.fillStyle = '#040a14';
   ctx.fillRect(0, 0, w, h);
@@ -723,6 +893,7 @@ function drawCourtsideScoreboard(
     '#fbbf24',
     '#fde047'
   );
+  ctx.restore();
 }
 
 /**
@@ -739,7 +910,7 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   scene.background = new Color('#050912');
   scene.fog = new FogExp2('#050912', 0.0155);
 
-  const anisotropy = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 1;
+  const anisotropy = renderer ? Math.min(16, renderer.capabilities.getMaxAnisotropy()) : 1;
   if (renderer) {
     const envRT = createArenaEnvironment(renderer);
     scene.environment = envRT.texture;
@@ -848,12 +1019,15 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   arenaFloor.receiveShadow = true;
   group.add(arenaFloor);
 
-  const apronTex = createApronTexture(anisotropy);
+  const apronMaps = createApronMaps(anisotropy);
   const apronMat = new MeshStandardMaterial({
-    map: apronTex,
-    roughness: 0.56,
+    map: apronMaps.map,
+    roughnessMap: apronMaps.roughnessMap,
+    bumpMap: apronMaps.bumpMap,
+    bumpScale: 0.003,
+    roughness: 1.0,
     metalness: 0.06,
-    envMapIntensity: 0.9,
+    envMapIntensity: 0.92,
   });
   const apron = new Mesh(new PlaneGeometry(COURT.MAT_WIDTH + 2.4, COURT.MAT_LENGTH + 2.6), apronMat);
   apron.rotation.x = -Math.PI / 2;
@@ -1029,7 +1203,12 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   group.add(
     new Mesh(
       tapeGeom,
-      new MeshStandardMaterial({ color: '#f8fafc', side: DoubleSide, roughness: 0.55 })
+      new MeshStandardMaterial({
+        map: createNetTapeTexture(anisotropy),
+        color: '#f8fafc',
+        side: DoubleSide,
+        roughness: 0.62,
+      })
     )
   );
 
@@ -1349,8 +1528,8 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
 
   // Live 3D LED Courtside Digital Scoreboard (far-left open stage corner, angled cleanly toward BWF broadcast cam)
   const sbCanvas = document.createElement('canvas');
-  sbCanvas.width = 512;
-  sbCanvas.height = 256;
+  sbCanvas.width = 1024;
+  sbCanvas.height = 512;
   drawCourtsideScoreboard(sbCanvas, {
     gameNumber: 1,
     playerGames: 0,
