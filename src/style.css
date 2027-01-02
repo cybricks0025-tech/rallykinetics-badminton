@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
-  --bg-glass: rgba(10, 16, 26, 0.72);
-  --border-glass: rgba(255, 255, 255, 0.14);
+  --bg-glass: rgba(8, 13, 22, 0.64);
+  --border-glass: rgba(255, 255, 255, 0.10);
   --accent: #38bdf8;
   --text-main: #f1f5f9;
   --text-muted: #94a3b8;
@@ -64,12 +64,12 @@ canvas {
 .panel {
   position: absolute;
   background: var(--bg-glass);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--border-glass);
-  border-radius: 12px;
-  padding: 12px 14px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  border-radius: 10px;
+  padding: 10px 12px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
 }
 
 .hud-left-stack {
@@ -102,12 +102,12 @@ canvas {
   gap: 10px;
   min-width: 196px;
   padding: 6px 11px;
-  border-radius: 10px;
-  background: rgba(9, 17, 30, 0.80);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+  border-radius: 8px;
+  background: rgba(8, 13, 22, 0.66);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
   pointer-events: none;
   transition: border-color 0.18s ease, box-shadow 0.18s ease;
 }
@@ -588,13 +588,21 @@ canvas {
   top: 14px;
   right: 14px;
   max-width: min(560px, calc(100vw - 340px));
-  padding: 8px 10px;
+  padding: 6px 8px;
   pointer-events: auto;
   z-index: 26;
 }
 
 .primary-toolbar {
   align-items: center;
+  gap: 4px;
+}
+
+.primary-toolbar button {
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  letter-spacing: 0.01em;
 }
 
 .tools-drawer {
@@ -764,10 +772,13 @@ canvas {
 }
 
 .panel-bl {
-  bottom: 12px;
-  left: 12px;
-  max-width: min(440px, calc(100vw - 24px));
-  padding: 8px 12px;
+  bottom: 14px;
+  left: 14px;
+  max-width: min(460px, calc(100vw - 28px));
+  padding: 7px 11px;
+  background: rgba(8, 13, 22, 0.48);
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: none;
 }
 
 .panel-br {
@@ -1032,20 +1043,20 @@ h1 {
 
 button {
   appearance: none;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.11);
   color: var(--text-main);
   font-size: 11px;
   font-weight: 600;
   padding: 5px 9px;
-  border-radius: 7px;
+  border-radius: 6px;
   cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, transform 0.08s ease;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
 }
 
 button:hover {
-  background: rgba(56, 189, 248, 0.22);
-  border-color: rgba(56, 189, 248, 0.6);
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.28);
 }
 
 button:active {
@@ -1053,9 +1064,9 @@ button:active {
 }
 
 button.active {
-  background: rgba(14, 165, 233, 0.34);
-  border-color: #38bdf8;
-  color: #e0f2fe;
+  background: rgba(16, 185, 129, 0.24);
+  border-color: rgba(52, 211, 153, 0.62);
+  color: #ecfdf5;
 }
 
 button.highlight {
@@ -1526,20 +1537,22 @@ body.overlay-panel-open .serve-prompt {
 /* Bottom-Center Service Prompt Pill */
 .serve-prompt {
   position: absolute;
-  bottom: 24px;
+  bottom: 22px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 10px;
-  background: rgba(8, 13, 22, 0.88);
-  border: 1px solid rgba(52, 211, 153, 0.65);
+  background: rgba(8, 13, 22, 0.78);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(52, 211, 153, 0.42);
   border-radius: 999px;
-  padding: 7px 16px;
+  padding: 6px 15px;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   color: #ecfdf5;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
   white-space: nowrap;
 }
 
