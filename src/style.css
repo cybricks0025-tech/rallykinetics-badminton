@@ -286,6 +286,60 @@ canvas {
   display: none;
 }
 
+.bwf-status-strip {
+  height: 20px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(4, 9, 18, 0.72);
+  font-size: 10px;
+  font-weight: 700;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 0.16s ease, background 0.16s ease;
+}
+
+.bwf-status-strip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bwf-status-strip.in {
+  color: #6ee7b7;
+  background: rgba(6, 78, 59, 0.42);
+}
+
+.bwf-status-strip.out {
+  color: #fca5a5;
+  background: rgba(127, 29, 29, 0.42);
+}
+
+.bwf-status-strip.tape {
+  color: #fde68a;
+  background: rgba(120, 53, 15, 0.42);
+}
+
+.bwf-status-strip.super-smash {
+  color: #fde047;
+  background: rgba(133, 77, 14, 0.56);
+}
+
+.bwf-status-strip.info {
+  color: #bae6fd;
+  background: rgba(12, 74, 110, 0.36);
+}
+
+/* Zero floating court pop-ups during matches (all status lives inside #bwf-status-strip) */
+body.match-clean-hud .toast,
+body.match-clean-hud .serve-prompt,
+body.match-clean-hud .charge-meter {
+  display: none !important;
+}
+
 .bwf-head {
   display: flex;
   align-items: center;

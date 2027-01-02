@@ -207,6 +207,8 @@ export class HudController {
   private readonly bwfGamesO = document.getElementById('bwf-games-o')!;
   private readonly bwfPtsP = document.getElementById('bwf-pts-p')!;
   private readonly bwfPtsO = document.getElementById('bwf-pts-o')!;
+  private readonly bwfStatusStrip = document.getElementById('bwf-status-strip')!;
+  private readonly bwfStatusText = document.getElementById('bwf-status-text')!;
   private readonly labTelemetryPanel = document.getElementById('lab-telemetry-panel')!;
   private readonly btnMatchMode = document.getElementById('btn-match-mode')!;
   private readonly btnPlayerArchetype = document.getElementById('btn-player-archetype')!;
@@ -252,7 +254,6 @@ export class HudController {
   private readonly stPMin = document.getElementById('st-p-min')!;
   private readonly stPBursts = document.getElementById('st-p-bursts')!;
   private readonly servePrompt = document.getElementById('hud-serve-prompt')!;
-  private readonly serveText = document.getElementById('hud-serve-text')!;
   private readonly matchModal = document.getElementById('match-result-modal')!;
   private readonly matchCard = this.matchModal.querySelector('.match-card') as HTMLElement;
   private readonly matchResultTitle = document.getElementById('match-result-title')!;
@@ -273,6 +274,8 @@ export class HudController {
 
   private toastTimer = 0;
   private showLabTelemetryInMatch = false;
+  private isMatchModeActive = true;
+  private idleStatusText = '我方發球 · 右區';
 
   constructor(callbacks: HudCallbacks) {
     for (const btn of this.modeButtons) {
@@ -580,10 +583,16 @@ export class HudController {
     sub: string,
     kind: 'info' | 'in' | 'out' | 'tape' | 'super-smash' = 'info'
   ): void {
+    this.bwfStatusText.textContent = title;
+    this.bwfStatusStrip.className = `bwf-status-strip ${kind}`;
+    this.toastTimer = 1.4;
+    if (this.isMatchModeActive) {
+      this.toastEl.className = 'toast hidden';
+      return;
+    }
     this.toastTitleEl.textContent = title;
     this.toastSubEl.textContent = sub;
     this.toastEl.className = `toast ${kind}`;
-    this.toastTimer = 1.35;
   }
 
   public setActiveMode(mode: DrillMode): void {
@@ -591,10 +600,16 @@ export class HudController {
       btn.classList.toggle('active', btn.getAttribute('data-mode') === mode);
     }
     const isMatch = mode === 'ai';
+    this.isMatchModeActive = isMatch;
+    document.body.classList.toggle('match-clean-hud', isMatch);
     this.btnMatchMode.classList.toggle('active', isMatch);
     this.bwfScoreboard.classList.toggle('hidden', !isMatch);
     this.labTelemetryPanel.classList.toggle('hidden', isMatch ? !this.showLabTelemetryInMatch : false);
-    if (!isMatch) {
+    if (isMatch) {
+      this.toastEl.className = 'toast hidden';
+      this.servePrompt.className = 'serve-prompt hidden';
+      this.chargeMeterEl.className = 'charge-meter hidden';
+    } else {
       this.servePrompt.classList.add('hidden');
       this.matchModal.classList.add('hidden');
     }
@@ -654,18 +669,22 @@ export class HudController {
       this.bwfRally.classList.add('hidden');
     }
 
-    // Bottom-center service prompt pill
+    // Fixed-height score bug status strip (zero floating court pop-ups in match mode)
+    const boxLabel = snapshot.serveBox === 'right' ? '右區' : '左區';
     if (snapshot.phase === 'player_serve') {
-      const boxLabel = snapshot.serveBox === 'right' ? '右區' : '左區';
-      this.serveText.textContent = `我方發球（${boxLabel}）`;
-      this.servePrompt.className = 'serve-prompt';
+      this.idleStatusText = `我方發球 · ${boxLabel}`;
     } else if (snapshot.phase === 'opponent_serve') {
-      const boxLabel = snapshot.serveBox === 'right' ? '右區' : '左區';
-      this.serveText.textContent = `對手準備發球（${boxLabel}）`;
-      this.servePrompt.className = 'serve-prompt opp-serve';
-    } else {
-      this.servePrompt.className = 'serve-prompt hidden';
+      this.idleStatusText = `對手發球 · ${boxLabel}`;
+    } else if (snapshot.phase === 'rally') {
+      this.idleStatusText = snapshot.rallyCount > 0 ? `對打中 · ${snapshot.rallyCount} 拍` : '對打中';
+    } else if (snapshot.phase === 'match_over') {
+      this.idleStatusText = '比賽結束';
     }
+    if (this.toastTimer <= 0) {
+      this.bwfStatusText.textContent = this.idleStatusText;
+      this.bwfStatusStrip.className = 'bwf-status-strip';
+    }
+    this.servePrompt.className = 'serve-prompt hidden';
 
     // Match result modal
     if (snapshot.phase === 'match_over' && snapshot.winner) {
@@ -830,7 +849,7 @@ export class HudController {
     _isTouchMode: boolean,
     inRally: boolean
   ): void {
-    if (!inRally || !ctx.charging) {
+    if (this.isMatchModeActive || !inRally || !ctx.charging) {
       this.chargeMeterEl.className = 'charge-meter hidden';
       return;
     }
@@ -1067,6 +1086,8 @@ export class HudController {
       this.toastTimer -= realDt;
       if (this.toastTimer <= 0) {
         this.toastEl.classList.add('hidden');
+        this.bwfStatusText.textContent = this.idleStatusText;
+        this.bwfStatusStrip.className = 'bwf-status-strip';
       }
     }
   }
