@@ -260,7 +260,7 @@ export class HudController {
     this.btnMatchMode.addEventListener('click', () => callbacks.onSelectMode('ai'));
     const toggleDrawer = () => {
       const hidden = this.toolsDrawer.classList.toggle('hidden');
-      this.btnToolsToggle.textContent = hidden ? '訓練 / 工具 ▾' : '訓練 / 工具 ▴';
+      this.btnToolsToggle.textContent = hidden ? '選單 ▾' : '選單 ▴';
       this.btnToolsToggle.classList.toggle('active', !hidden);
       this.btnAiProfile.classList.toggle('active', !hidden);
       this.btnPlayerArchetype.classList.toggle('active', !hidden);
@@ -913,7 +913,7 @@ export class HudController {
 
   public setTouchModeState(enabled: boolean): void {
     this.btnTouchMode.classList.toggle('active', enabled);
-    this.btnTouchMode.textContent = enabled ? '觸控：開 📱' : '觸控搖桿';
+    this.btnTouchMode.textContent = enabled ? '觸控：開' : '觸控';
   }
 
   public setAudioState(unlocked: boolean, muted: boolean, volume01: number): void {

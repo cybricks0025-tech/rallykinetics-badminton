@@ -36,6 +36,18 @@ import { COURT, getNetHeightAtX } from '../config/constants.ts';
 
 export type SweetSpotVisualState = 'off' | 'approaching' | 'sweet_spot' | 'super_smash' | 'late';
 
+export interface CourtsideScoreboardState {
+  gameNumber: number;
+  playerGames: number;
+  opponentGames: number;
+  playerPoints: number;
+  opponentPoints: number;
+  server: 'player' | 'opponent';
+  endsSwapped: boolean;
+  playerLabel?: string;
+  opponentLabel?: string;
+}
+
 export interface CourtVisualRefs {
   group: Group;
   landingMarker: Group;
@@ -51,6 +63,7 @@ export interface CourtVisualRefs {
   ) => void;
   updateAimReticle: (pos: Vector3 | null, active: boolean) => void;
   updateArena: (dt: number) => void;
+  updateScoreboard: (state: CourtsideScoreboardState) => void;
   triggerNetRipple: (hitX: number, hitY: number, dirZ: number, strength?: number) => void;
   setHelpersVisible: (visible: boolean) => void;
   setCourtEndsSwapped: (swapped: boolean) => void;
@@ -526,6 +539,191 @@ function createLabelPanelTexture(text: string, bg: string, fg: string, accent: s
   return tex;
 }
 
+/** Builds a clean seated BWF match official (umpire or service judge) facing +X toward court center. */
+function buildSeatedOfficial(role: 'umpire' | 'service_judge'): { group: Group; headPivot: Group } {
+  const fig = new Group();
+  const blazerColor = role === 'umpire' ? '#1e293b' : '#172554';
+  const collarColor = role === 'umpire' ? '#34d399' : '#38bdf8';
+  const blazerMat = new MeshStandardMaterial({ color: blazerColor, roughness: 0.62, metalness: 0.06 });
+  const trousersMat = new MeshStandardMaterial({ color: '#0b1120', roughness: 0.72, metalness: 0.04 });
+  const shirtMat = new MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.68 });
+  const collarMat = new MeshStandardMaterial({ color: collarColor, roughness: 0.45 });
+  const skinMat = new MeshStandardMaterial({ color: '#d8ad8b', roughness: 0.66 });
+  const hairMat = new MeshStandardMaterial({ color: role === 'umpire' ? '#1f2937' : '#3b2f2f', roughness: 0.85 });
+  const shoeMat = new MeshStandardMaterial({ color: '#111827', roughness: 0.42, metalness: 0.12 });
+
+  // Pelvis seated cleanly on chair cushion (local y = 0)
+  const pelvis = new Mesh(new BoxGeometry(0.28, 0.11, 0.30), trousersMat);
+  pelvis.position.set(-0.04, 0.055, 0);
+  pelvis.castShadow = true;
+  fig.add(pelvis);
+
+  // Thighs & shins & shoes facing +X
+  for (const lz of [-0.095, 0.095]) {
+    const thigh = new Mesh(new CylinderGeometry(0.062, 0.054, 0.34, 10), trousersMat);
+    thigh.rotation.z = Math.PI / 2;
+    thigh.position.set(0.14, 0.065, lz);
+    thigh.castShadow = true;
+    fig.add(thigh);
+
+    const shin = new Mesh(new CylinderGeometry(0.048, 0.040, 0.38, 10), trousersMat);
+    shin.position.set(0.30, -0.14, lz);
+    shin.castShadow = true;
+    fig.add(shin);
+
+    const shoe = new Mesh(new BoxGeometry(0.15, 0.06, 0.08), shoeMat);
+    shoe.position.set(0.35, -0.34, lz);
+    fig.add(shoe);
+  }
+
+  // Sculpted torso leaning slightly forward toward the match
+  const torso = new Mesh(new BoxGeometry(0.22, 0.46, 0.36), blazerMat);
+  torso.position.set(-0.05, 0.32, 0);
+  torso.rotation.z = -0.10;
+  torso.castShadow = true;
+  fig.add(torso);
+
+  // Crisp inner shirt V-panel & official lanyard/collar stripe
+  const shirtV = new Mesh(new BoxGeometry(0.03, 0.24, 0.11), shirtMat);
+  shirtV.position.set(0.065, 0.41, 0);
+  shirtV.rotation.z = -0.10;
+  fig.add(shirtV);
+  const collarTrim = new Mesh(new BoxGeometry(0.04, 0.035, 0.18), collarMat);
+  collarTrim.position.set(0.045, 0.545, 0);
+  fig.add(collarTrim);
+
+  // Shoulders & resting forearms
+  for (const az of [-0.21, 0.21]) {
+    const upperArm = new Mesh(new CylinderGeometry(0.045, 0.040, 0.28, 8), blazerMat);
+    upperArm.position.set(0.00, 0.39, az);
+    upperArm.rotation.z = 0.28;
+    upperArm.castShadow = true;
+    fig.add(upperArm);
+
+    const forearm = new Mesh(new CylinderGeometry(0.036, 0.030, 0.26, 8), blazerMat);
+    forearm.rotation.z = Math.PI / 2 - 0.18;
+    forearm.position.set(0.15, 0.23, az * 0.85);
+    fig.add(forearm);
+
+    const hand = new Mesh(new SphereGeometry(0.032, 8, 6), skinMat);
+    hand.position.set(0.27, 0.21, az * 0.72);
+    fig.add(hand);
+  }
+
+  // Head pivot for subtle live gaze tracking across the court
+  const headPivot = new Group();
+  headPivot.position.set(-0.02, 0.58, 0);
+  const neck = new Mesh(new CylinderGeometry(0.044, 0.050, 0.09, 8), skinMat);
+  neck.position.set(0, 0.03, 0);
+  headPivot.add(neck);
+  const head = new Mesh(new SphereGeometry(0.105, 14, 12), skinMat);
+  head.position.set(0.01, 0.145, 0);
+  head.scale.set(1.02, 1.08, 0.94);
+  head.castShadow = true;
+  headPivot.add(head);
+  const hairCap = new Mesh(new SphereGeometry(0.109, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
+  hairCap.position.set(-0.004, 0.16, 0);
+  hairCap.rotation.z = 0.16;
+  headPivot.add(hairCap);
+  fig.add(headPivot);
+
+  return { group: fig, headPivot };
+}
+
+/** Draws a crisp live 3D LED courtside digital scoreboard texture. */
+function drawCourtsideScoreboard(
+  canvas: HTMLCanvasElement,
+  state: CourtsideScoreboardState
+): void {
+  const w = canvas.width;
+  const h = canvas.height;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#040a14';
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle LED matrix grid
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+  for (let x = 0; x < w; x += 8) ctx.fillRect(x, 0, 1, h);
+  for (let y = 0; y < h; y += 8) ctx.fillRect(0, y, w, 1);
+
+  // Header strip
+  ctx.fillStyle = '#07223a';
+  ctx.fillRect(0, 0, w, 46);
+  ctx.fillStyle = '#10b981';
+  ctx.fillRect(0, 0, w, 6);
+  ctx.fillStyle = '#6ee7b7';
+  ctx.font = '800 22px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`GAME ${state.gameNumber}  ·  ${state.endsSwapped ? 'END B' : 'END A'}`, 20, 26);
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.textAlign = 'right';
+  ctx.font = '700 18px system-ui, -apple-system, sans-serif';
+  ctx.fillText('COURT 1 LIVE', w - 20, 26);
+
+  const drawRow = (
+    yTop: number,
+    isServing: boolean,
+    label: string,
+    games: number,
+    pts: number,
+    accent: string,
+    ptsColor: string
+  ) => {
+    const midY = yTop + 48;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+    ctx.fillRect(10, yTop + 4, w - 20, 88);
+
+    // Serving indicator dot
+    ctx.fillStyle = isServing ? accent : 'rgba(148, 163, 184, 0.16)';
+    ctx.beginPath();
+    ctx.arc(34, midY, 9, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Player name
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'left';
+    ctx.font = '800 32px system-ui, -apple-system, sans-serif';
+    ctx.fillText(label, 58, midY + 1);
+
+    // Games box
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
+    ctx.fillRect(w - 178, yTop + 14, 62, 68);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.textAlign = 'center';
+    ctx.font = '800 36px ui-monospace, Consolas, monospace';
+    ctx.fillText(String(games), w - 147, midY + 2);
+
+    // Points box
+    ctx.fillStyle = '#091525';
+    ctx.fillRect(w - 108, yTop + 14, 88, 68);
+    ctx.fillStyle = ptsColor;
+    ctx.font = '900 50px ui-monospace, Consolas, monospace';
+    ctx.fillText(String(pts), w - 64, midY + 3);
+  };
+
+  drawRow(
+    54,
+    state.server === 'player',
+    (state.playerLabel ?? 'YOU').toUpperCase(),
+    state.playerGames,
+    state.playerPoints,
+    '#34d399',
+    '#6ee7b7'
+  );
+  drawRow(
+    152,
+    state.server === 'opponent',
+    (state.opponentLabel ?? 'AI PRO').toUpperCase(),
+    state.opponentGames,
+    state.opponentPoints,
+    '#fbbf24',
+    '#fde047'
+  );
+}
+
 /**
  * Builds the upgraded BWF Super 1000 indoor arena:
  * - Procedural PMREM environment reflections
@@ -991,6 +1189,10 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   const micHead = new Mesh(new SphereGeometry(0.018, 8, 6), chairSeatMat);
   micHead.position.set(0.28, 2.15, 0.02);
   umpireChair.add(micHead);
+  // Seated BWF Chair Umpire (faces +X toward court center & swaps sides cleanly on Change Ends!)
+  const umpireOfficial = buildSeatedOfficial('umpire');
+  umpireOfficial.group.position.set(0, 1.69, 0);
+  umpireChair.add(umpireOfficial.group);
   orientationGroup.add(umpireChair);
 
   // Service Judge Chair + official 1.15m acrylic height gauge + upright 3-tube shuttle caddy
@@ -1029,6 +1231,11 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
     tCap.position.set(0.18 + (ti - 1) * 0.082, 0.43, -0.34);
     svcChair.add(tCap);
   }
+  // Seated Service Judge facing -X toward the net / 1.15m service gauge
+  const serviceJudgeOfficial = buildSeatedOfficial('service_judge');
+  serviceJudgeOfficial.group.rotation.y = Math.PI;
+  serviceJudgeOfficial.group.position.set(0, 0.56, 0);
+  svcChair.add(serviceJudgeOfficial.group);
   orientationGroup.add(svcChair);
 
   // Open-top courtside player gear bins with folded towels, tapered sports bottles & spare racket handles
@@ -1138,6 +1345,55 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   tallyLed.position.set(0, 1.44, 0.14);
   tvCam.add(tallyLed);
   orientationGroup.add(tvCam);
+
+  // Live 3D LED Courtside Digital Scoreboard (far-left open stage corner, angled cleanly toward BWF broadcast cam)
+  const sbCanvas = document.createElement('canvas');
+  sbCanvas.width = 512;
+  sbCanvas.height = 256;
+  drawCourtsideScoreboard(sbCanvas, {
+    gameNumber: 1,
+    playerGames: 0,
+    opponentGames: 0,
+    playerPoints: 0,
+    opponentPoints: 0,
+    server: 'player',
+    endsSwapped: false,
+    playerLabel: 'YOU',
+    opponentLabel: 'AI PRO',
+  });
+  const sbTex = new CanvasTexture(sbCanvas);
+  sbTex.colorSpace = SRGBColorSpace;
+  sbTex.anisotropy = anisotropy;
+
+  const sbStand = new Group();
+  sbStand.position.set(-4.68, 0, -7.85);
+  sbStand.rotation.y = 0.44;
+  const sbPedestal = new Mesh(new BoxGeometry(0.28, 0.96, 0.24), pillarMat);
+  sbPedestal.position.set(0, 0.48, -0.06);
+  sbPedestal.castShadow = true;
+  sbStand.add(sbPedestal);
+  const sbBase = new Mesh(new BoxGeometry(1.12, 0.08, 0.56), pillarMat);
+  sbBase.position.set(0, 0.04, 0);
+  sbStand.add(sbBase);
+  const sbCabinet = new Mesh(new BoxGeometry(2.12, 1.08, 0.16), pillarMat);
+  sbCabinet.position.set(0, 1.38, 0);
+  sbCabinet.castShadow = true;
+  sbStand.add(sbCabinet);
+  const sbScreen = new Mesh(
+    new PlaneGeometry(1.98, 0.96),
+    new MeshBasicMaterial({ map: sbTex })
+  );
+  sbScreen.position.set(0, 1.38, 0.086);
+  sbStand.add(sbScreen);
+  const sbRimTop = new Mesh(
+    new BoxGeometry(2.14, 0.035, 0.18),
+    new MeshBasicMaterial({ color: '#10b981' })
+  );
+  sbRimTop.position.set(0, 1.93, 0);
+  sbStand.add(sbRimTop);
+  group.add(sbStand);
+  let lastSbKey = '';
+  let officialAnimTime = 0;
 
   // === 7. 5-Tier Stadium Bowl + Instanced Spectators (2 Draw Calls) & Camera Flashes ===
   const tierMat = new MeshStandardMaterial({ color: '#09101d', roughness: 0.85, metalness: 0.1 });
@@ -1440,6 +1696,12 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
       bannerTex.offset.x = (bannerTex.offset.x + dt * 0.028) % 1;
       balconyRibbonTex.offset.x = (balconyRibbonTex.offset.x - dt * 0.014 + 1) % 1;
 
+      // Subtle attentive gaze motion on seated umpire & service judge
+      officialAnimTime += dt;
+      umpireOfficial.headPivot.rotation.y = Math.sin(officialAnimTime * 0.55) * 0.28;
+      umpireOfficial.headPivot.rotation.z = Math.sin(officialAnimTime * 0.35) * 0.03;
+      serviceJudgeOfficial.headPivot.rotation.y = Math.sin(officialAnimTime * 0.42 + 1.1) * 0.18;
+
       // Damped travelling wave ripple across braided net & white top tape
       if (rippleAmp > 0.002) {
         rippleTime += dt;
@@ -1516,6 +1778,13 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
         landingMarker.visible = false;
         aimReticle.visible = false;
       }
+    },
+    updateScoreboard(state: CourtsideScoreboardState) {
+      const key = `${state.gameNumber}|${state.playerGames}|${state.opponentGames}|${state.playerPoints}|${state.opponentPoints}|${state.server}|${state.endsSwapped ? 1 : 0}|${state.playerLabel ?? ''}|${state.opponentLabel ?? ''}`;
+      if (key === lastSbKey) return;
+      lastSbKey = key;
+      drawCourtsideScoreboard(sbCanvas, state);
+      sbTex.needsUpdate = true;
     },
     setCourtEndsSwapped(swapped: boolean) {
       courtEndsSwapped = swapped;

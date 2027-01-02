@@ -398,6 +398,17 @@ export class GlbHumanoidRig implements ICharacterRig {
   private readonly racket: RacketAssembly;
   private readonly racketMount = new Group();
   private readonly bandMat: MeshStandardMaterial;
+  private readonly kitUniforms: {
+    uKitBase: { value: Vector3 };
+    uKitTop: { value: Vector3 };
+    uKitAccent: { value: Vector3 };
+    uKitEnabled: { value: number };
+  } = {
+    uKitBase: { value: new Vector3(0.145, 0.388, 0.922) },
+    uKitTop: { value: new Vector3(0.118, 0.227, 0.541) },
+    uKitAccent: { value: new Vector3(0.220, 0.741, 0.973) },
+    uKitEnabled: { value: 0.0 },
+  };
 
   private activeAction: AnimationAction | null = null;
   private activeClipTimer = 0;
@@ -535,6 +546,7 @@ export class GlbHumanoidRig implements ICharacterRig {
     }
 
     this.calibrateCanonicalRestPose();
+    this.setupTournamentKitShader(isOpponent);
 
     const mappedKeys = Object.keys(this.bones) as HumanoidBoneKey[];
     const mappedCoreCount = CORE_KEYS.filter((k) => Boolean(this.bones[k])).length;
@@ -1737,6 +1749,186 @@ export class GlbHumanoidRig implements ICharacterRig {
     return out;
   }
 
+  /**
+   * Builds a crisp vertex-weighted jersey mask (aKitMask) from actual SkinnedMesh bone weights
+   * and patches MeshStandardMaterial via onBeforeCompile so the athlete wears a high-contrast
+   * BWF tournament kit (shoulder gradient + crisp spine stripe) while preserving skin, face,
+   * hair, pants, shoes, creases, shadows, and PMREM reflections untouched.
+   */
+  private setupTournamentKitShader(isOpponent: boolean): void {
+    const kitKeys: HumanoidBoneKey[] = [
+      'spine',
+      'chest',
+      'rShoulder',
+      'lShoulder',
+      'rUpperArm',
+      'lUpperArm',
+    ];
+    const headBlockKeys: HumanoidBoneKey[] = ['neck', 'head'];
+    const lowerBlockKeys: HumanoidBoneKey[] = ['hips', 'rThigh', 'lThigh', 'rForearm', 'lForearm'];
+
+    // Default broadcast tournament palettes (player overridden instantaneously by setAppearance)
+    const setVecHex = (v: Vector3, hex: string) => {
+      const n = parseInt(hex.replace('#', ''), 16);
+      const toLin = (c: number) => Math.pow(c / 255, 2.2);
+      v.set(toLin((n >> 16) & 255), toLin((n >> 8) & 255), toLin(n & 255));
+    };
+    if (isOpponent) {
+      setVecHex(this.kitUniforms.uKitBase.value, '#f8fafc');
+      setVecHex(this.kitUniforms.uKitTop.value, '#e11d48');
+      setVecHex(this.kitUniforms.uKitAccent.value, '#fbbf24');
+    } else {
+      setVecHex(this.kitUniforms.uKitBase.value, '#2563eb');
+      setVecHex(this.kitUniforms.uKitTop.value, '#1e3a8a');
+      setVecHex(this.kitUniforms.uKitAccent.value, '#38bdf8');
+    }
+
+    let patchedCount = 0;
+    this.modelRoot.traverse((obj) => {
+      const skinned = obj as {
+        isSkinnedMesh?: boolean;
+        geometry?: {
+          attributes?: Record<string, { count: number; getX: (i: number) => number; getY: (i: number) => number; getZ: (i: number) => number; getW: (i: number) => number }>;
+          setAttribute?: (name: string, attr: unknown) => void;
+        };
+        skeleton?: { bones?: Bone[] };
+        material?: MeshStandardMaterial | MeshStandardMaterial[];
+      };
+      if (!skinned.isSkinnedMesh || !skinned.geometry?.attributes || !skinned.skeleton?.bones) return;
+      const attrs = skinned.geometry.attributes;
+      const posAttr = attrs.position;
+      const jiAttr = attrs.skinIndex;
+      const jwAttr = attrs.skinWeight;
+      if (!posAttr || !jiAttr || !jwAttr || !skinned.geometry.setAttribute) return;
+
+      const skelBones = skinned.skeleton.bones;
+      const boneKeyByIdx = skelBones.map((b) => {
+        for (const [k, mb] of Object.entries(this.bones) as [HumanoidBoneKey, Bone | undefined][]) {
+          if (mb === b) return k;
+        }
+        return null;
+      });
+
+      const kitSet = new Set<HumanoidBoneKey>(kitKeys);
+      const headSet = new Set<HumanoidBoneKey>(headBlockKeys);
+      const lowerSet = new Set<HumanoidBoneKey>(lowerBlockKeys);
+      const mask = new Float32Array(posAttr.count);
+      const kitYArr = new Float32Array(posAttr.count);
+      const kitXArr = new Float32Array(posAttr.count);
+      const hipsBindY = this.restHipsPos.y;
+      const tmpVert = new Vector3();
+
+      // Convert raw vertex height into normalized ~[0..1.78] character meters for reliable sleeve/hem cuts
+      const scaleY = this.modelRoot.scale.y || 1;
+      for (let i = 0; i < posAttr.count; i++) {
+        tmpVert.set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i));
+        const charY = tmpVert.y * scaleY;
+        const charX = tmpVert.x * scaleY;
+        kitYArr[i] = charY;
+        kitXArr[i] = charX;
+
+        const idxs = [jiAttr.getX(i), jiAttr.getY(i), jiAttr.getZ(i), jiAttr.getW(i)];
+        const ws = [jwAttr.getX(i), jwAttr.getY(i), jwAttr.getZ(i), jwAttr.getW(i)];
+        let wKit = 0;
+        let wHead = 0;
+        let wLower = 0;
+        let wUpperArm = 0;
+        for (let k = 0; k < 4; k++) {
+          const bk = boneKeyByIdx[idxs[k]];
+          if (!bk) continue;
+          if (kitSet.has(bk)) wKit += ws[k];
+          if (headSet.has(bk)) wHead += ws[k];
+          if (lowerSet.has(bk)) wLower += ws[k];
+          if (bk === 'rUpperArm' || bk === 'lUpperArm') wUpperArm += ws[k];
+        }
+
+        // Strict torso + short-sleeve mask: excludes face, neck, bare arms, forearms, hands & pants cleanly
+        const aboveWaist = charY > Math.max(1.00, hipsBindY * scaleY + 0.08);
+        const belowCollar = charY < 1.50;
+        const insideSleeve = wUpperArm < 0.35 && Math.abs(charX) < 0.225;
+        if (aboveWaist && belowCollar && insideSleeve && wKit > 0.62 && wHead < 0.22 && wLower < 0.32) {
+          mask[i] = MathUtils.clamp((wKit - 0.62) / 0.22, 0, 1);
+        } else {
+          mask[i] = 0;
+        }
+      }
+
+      // Apply BufferAttribute only if Three's runtime BufferAttribute is available on existing posAttr constructor
+      const AttrCtor = (posAttr as unknown as { constructor: new (arr: Float32Array, itemSize: number) => unknown }).constructor;
+      if (typeof AttrCtor === 'function') {
+        skinned.geometry.setAttribute('aKitMask', new AttrCtor(mask, 1));
+        skinned.geometry.setAttribute('aKitY', new AttrCtor(kitYArr, 1));
+        skinned.geometry.setAttribute('aKitX', new AttrCtor(kitXArr, 1));
+      }
+
+      const mats = Array.isArray(skinned.material) ? skinned.material : [skinned.material];
+      for (const m of mats) {
+        if (!m || (!('isMeshStandardMaterial' in m) && !('isMeshBasicMaterial' in m))) continue;
+        const mat = m as MeshStandardMaterial;
+        const prevCacheKey = mat.customProgramCacheKey?.bind(mat);
+        mat.customProgramCacheKey = () =>
+          `${prevCacheKey ? prevCacheKey() : ''}_rk_kit_v1_${isOpponent ? 'o' : 'p'}`;
+        mat.onBeforeCompile = (shader) => {
+          shader.uniforms.uKitBase = this.kitUniforms.uKitBase;
+          shader.uniforms.uKitTop = this.kitUniforms.uKitTop;
+          shader.uniforms.uKitAccent = this.kitUniforms.uKitAccent;
+          shader.vertexShader = shader.vertexShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+attribute float aKitMask;
+attribute float aKitY;
+attribute float aKitX;
+varying float vKitMask;
+varying float vKitY;
+varying float vKitX;`
+            )
+            .replace(
+              '#include <begin_vertex>',
+              `#include <begin_vertex>
+vKitMask = aKitMask;
+vKitY = aKitY;
+vKitX = aKitX;`
+            );
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+uniform vec3 uKitBase;
+uniform vec3 uKitTop;
+uniform vec3 uKitAccent;
+varying float vKitMask;
+varying float vKitY;
+varying float vKitX;`
+            )
+            .replace(
+              '#include <map_fragment>',
+              `#include <map_fragment>
+if (vKitMask > 0.01) {
+  float origLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+  float skinLike = smoothstep(0.05, 0.16, diffuseColor.r - diffuseColor.b) * smoothstep(0.18, 0.38, diffuseColor.r);
+  float kitW = vKitMask * (1.0 - skinLike) * 0.96;
+  float shade = clamp(0.76 + origLum * 0.65, 0.72, 1.18);
+  float gradT = smoothstep(1.18, 1.46, vKitY);
+  vec3 kitCol = mix(uKitBase, uKitTop, gradT);
+  float centerStripe = smoothstep(0.026, 0.016, abs(vKitX));
+  float sidePiping = smoothstep(0.162, 0.146, abs(vKitX)) * (1.0 - smoothstep(0.146, 0.132, abs(vKitX)));
+  float shoulderBand = smoothstep(1.41, 1.44, vKitY) * (1.0 - smoothstep(1.46, 1.49, vKitY));
+  float accentMask = clamp(max(centerStripe * 0.78, max(sidePiping * 0.9, shoulderBand * 0.65)), 0.0, 1.0);
+  kitCol = mix(kitCol, uKitAccent, accentMask);
+  diffuseColor.rgb = mix(diffuseColor.rgb, kitCol * shade, kitW);
+}`
+            );
+        };
+        mat.needsUpdate = true;
+        patchedCount++;
+      }
+    });
+    if (patchedCount > 0) {
+      this.kitUniforms.uKitEnabled.value = 1.0;
+    }
+  }
+
   public setAppearance(palette: RigAppearancePalette): void {
     this.racket.setPalette({
       frameColor: palette.frameColor,
@@ -1744,6 +1936,14 @@ export class GlbHumanoidRig implements ICharacterRig {
       gripColor: palette.gripColor,
     });
     this.bandMat.color.set(palette.bandColor);
+    const setVecHex = (v: Vector3, hex: string) => {
+      const n = parseInt(hex.replace('#', ''), 16);
+      const toLin = (c: number) => Math.pow(c / 255, 2.2);
+      v.set(toLin((n >> 16) & 255), toLin((n >> 8) & 255), toLin(n & 255));
+    };
+    setVecHex(this.kitUniforms.uKitBase.value, palette.jerseyMid);
+    setVecHex(this.kitUniforms.uKitTop.value, palette.jerseyTop);
+    setVecHex(this.kitUniforms.uKitAccent.value, palette.jerseyAccent);
   }
 
   public setVisible(visible: boolean): void {

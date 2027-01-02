@@ -120,22 +120,24 @@
         </section>
       </div>
 
-      <!-- Top-Right Clean Broadcast Toolbar + Collapsible Lab/Drill Drawer -->
+      <!-- Top-Right Clean Single-Row Broadcast Toolbar + Collapsible Lab/Drill Drawer -->
       <section class="panel panel-tr">
         <div class="btn-row primary-toolbar">
-          <button id="btn-match-mode" data-mode="ai" class="active">21分賽 (5)</button>
           <button id="btn-camera" title="快捷鍵 V">視角：BWF 轉播 (V)</button>
           <button id="btn-audio" class="highlight" title="快捷鍵 M">開啟音效 🔇 (M)</button>
           <input id="slider-volume" type="range" min="0" max="100" value="85" class="vol-slider" title="音量" />
-          <button id="btn-touch-mode" title="切換手機橫向虛擬搖桿操作模式">觸控搖桿</button>
-          <button id="btn-auto-demo" title="切換 AI 自動示範對打 (快捷鍵 U)">AI 示範 (U)</button>
-          <button id="btn-replay" title="快捷鍵 C">回放 (C)</button>
+          <button id="btn-touch-mode" title="切換手機橫向虛擬搖桿操作模式">觸控</button>
           <button id="btn-feed" title="快捷鍵 R">重發 (R)</button>
-          <button id="btn-player-archetype" title="切換我方選手原型與外觀">選手：拉吊</button>
-          <button id="btn-ai-profile" title="設定 AI 對手風格與難度">AI：進攻·標準</button>
-          <button id="btn-tools-toggle" title="展開多球訓練與動作檢視工具">訓練 / 工具 ▾</button>
+          <button id="btn-replay" title="快捷鍵 C">回放 (C)</button>
+          <button id="btn-tools-toggle" title="展開對戰模式、選手原型、AI 與動作檢視工具">選單 ▾</button>
         </div>
         <div id="tools-drawer" class="tools-drawer hidden">
+          <div class="drawer-quick-row btn-row">
+            <button id="btn-match-mode" data-mode="ai" class="active">21分賽 (5)</button>
+            <button id="btn-auto-demo" title="切換 AI 自動示範對打 (快捷鍵 U)">AI 示範 (U)</button>
+            <button id="btn-player-archetype" title="切換我方選手原型與外觀">選手：拉吊</button>
+            <button id="btn-ai-profile" title="設定 AI 對手風格與難度">AI：進攻·標準</button>
+          </div>
           <div id="player-archetype-section" class="arch-section">
             <div class="arch-head-row">
               <div class="btn-group-label" style="margin-bottom:0">我方選手原型（外觀與能力）</div>

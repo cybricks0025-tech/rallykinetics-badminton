@@ -982,6 +982,17 @@ match = new MatchController(
   (targetPos) => player.triggerAutoSplitStep(targetPos.x),
   (snapshot) => {
     hud.updateScoreboard(snapshot, match.mode === 'ai');
+    courtRefs.updateScoreboard({
+      gameNumber: snapshot.gameNumber,
+      playerGames: snapshot.playerGames,
+      opponentGames: snapshot.opponentGames,
+      playerPoints: snapshot.playerPoints,
+      opponentPoints: snapshot.opponentPoints,
+      server: snapshot.server,
+      endsSwapped: snapshot.endsSwapped,
+      playerLabel: player.getArchetype()?.shortLabel ?? 'YOU',
+      opponentLabel: AI_STYLES[match.getAiProfile().style].shortLabel,
+    });
     if (hud.isMatchStatsOpen()) {
       refreshMatchStatsUi();
     }
@@ -1122,6 +1133,18 @@ try {
 }
 applyPlayerArchetype(initialArchetype, false, false);
 hud.setRigPresetActive('male');
+const initSnap = match.rules.getSnapshot();
+courtRefs.updateScoreboard({
+  gameNumber: initSnap.gameNumber,
+  playerGames: initSnap.playerGames,
+  opponentGames: initSnap.opponentGames,
+  playerPoints: initSnap.playerPoints,
+  opponentPoints: initSnap.opponentPoints,
+  server: initSnap.server,
+  endsSwapped: initSnap.endsSwapped,
+  playerLabel: player.getArchetype()?.shortLabel ?? 'YOU',
+  opponentLabel: AI_STYLES[match.getAiProfile().style].shortLabel,
+});
 
 // Auto-load bundled Ready Player Me skinned athletes + 2D locomotion mocap blend space
 void loadBundledAthlete('male', 'player');
@@ -1612,6 +1635,17 @@ requestAnimationFrame(animate);
       player.recoverBetweenPoints(40);
     }
     hud.updateScoreboard(match.rules.getSnapshot(), match.mode === 'ai');
+    courtRefs.updateScoreboard({
+      gameNumber: match.rules.gameNumber,
+      playerGames: match.rules.playerGames,
+      opponentGames: match.rules.opponentGames,
+      playerPoints: match.rules.playerPoints,
+      opponentPoints: match.rules.opponentPoints,
+      server: match.rules.server,
+      endsSwapped: next,
+      playerLabel: player.getArchetype()?.shortLabel ?? 'YOU',
+      opponentLabel: AI_STYLES[match.getAiProfile().style].shortLabel,
+    });
     if (hud.isMatchStatsOpen()) refreshMatchStatsUi();
     hud.showToast(
       reason === 'deciding_interval' ? '決勝局 11 分換邊' : '局間換邊 · CHANGE ENDS',
