@@ -8,8 +8,8 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#090e17" />
     <title>RallyKinetics — 擬真 3D 羽球 21 分制單打</title>
-    <script type="module" crossorigin src="./assets/index-DzPJQYkK.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-D0H7oOlT.css">
+    <script type="module" crossorigin src="./assets/index-DYfeT8SJ.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-D9zhoU6D.css">
   </head>
   <body>
     <div id="app"></div>
@@ -129,6 +129,8 @@
           <button id="btn-audio" class="highlight" title="快捷鍵 M">開啟音效 🔇 (M)</button>
           <input id="slider-volume" type="range" min="0" max="100" value="85" class="vol-slider" title="音量" />
           <button id="btn-touch-mode" title="切換手機橫向虛擬搖桿操作模式">觸控</button>
+          <button id="btn-mobile-assist" class="mobile-only-btn active" title="切換跑位輔助模式：手動 / 流暢 / 輔助跑位">流暢輔助</button>
+          <button id="btn-mobile-speed" class="mobile-only-btn" title="切換 1× / ½× 速度觀察步伐">1×</button>
           <button id="btn-feed" title="快捷鍵 R">重發 (R)</button>
           <button id="btn-replay" title="快捷鍵 C">回放 (C)</button>
           <button id="btn-tools-toggle" title="展開對戰模式、選手原型、AI 與動作檢視工具">選單 ▾</button>
@@ -371,11 +373,14 @@
         <div id="hud-toast-sub" class="toast-sub">312 km/h · 甜區完美</div>
       </div>
 
-      <!-- Contextual Chance-Ball & Hold-to-Charge Bar -->
+      <!-- Contextual Live Timing Bar, Chance-Ball Prompt, Hold-to-Charge Gauge & Phase Label -->
       <div id="hud-charge-meter" class="charge-meter hidden" aria-live="polite">
-        <div id="hud-charge-label" class="charge-label">⚡ 殺球機會 · 按住右鍵 / K / E 蓄力跳殺</div>
+        <div class="charge-head-row">
+          <span id="hud-charge-label" class="charge-label">等指標進入青色甜區</span>
+          <span id="hud-charge-timer" class="charge-timer mono"></span>
+        </div>
         <div id="hud-charge-track" class="charge-bar-track hidden">
-          <div class="charge-sweet-zone"></div>
+          <div id="hud-charge-sweet" class="charge-sweet-zone"></div>
           <div id="hud-charge-fill" class="charge-bar-fill" style="width:0%"></div>
         </div>
       </div>
@@ -511,12 +516,23 @@
         <div class="hl-progress-track"><div id="hl-progress-fill" class="hl-progress-fill" style="width:0%"></div></div>
       </section>
 
+      <!-- 3D Biomechanics Overlay Toolbar (shown during manual 360° replay) -->
+      <section id="replay-bio-tools" class="replay-bio-tools hidden" aria-label="回放生物力學疊層">
+        <div class="replay-bio-btns">
+          <button id="btn-bio-skeleton" type="button" class="active">骨架</button>
+          <button id="btn-bio-angles" type="button" class="active">角度</button>
+          <button id="btn-bio-trail" type="button" class="active">拍頭軌跡</button>
+        </div>
+        <div id="replay-angles-pill" class="replay-angles-pill mono">右肘 --° · 右髖 --° · 右膝 --° · 右踝 --°</div>
+      </section>
+
       <!-- 360° Free-Orbit Slow-Mo Frame-Stepping Replay Deck -->
       <section id="replay-deck" class="replay-deck hidden" aria-label="360度慢動作回放控制列">
         <div class="replay-head">
           <div class="replay-head-left">
             <span class="replay-dot"></span>
             <span class="replay-title">360° 慢動作回放</span>
+            <span id="replay-zone-label" class="replay-zone-label"></span>
             <span class="replay-hint">拖曳旋轉 / 滾輪縮放</span>
           </div>
           <span id="replay-time" class="replay-time mono">0.00 / 0.00 s</span>
@@ -569,6 +585,23 @@
             <span class="touch-btn-main">智能</span>
             <span class="touch-btn-sub">HIT</span>
           </button>
+        </div>
+      </div>
+
+      <!-- Quick-Launch Mobile Welcome Overlay (auto-shown with ?mobile=1) -->
+      <div id="mobile-welcome-overlay" class="mobile-welcome hidden" role="dialog" aria-modal="true" aria-labelledby="mw-title">
+        <div class="mw-content">
+          <div class="mw-brand">
+            <span id="mw-title" class="mw-title">RALLYKINETICS</span>
+            <span class="mw-ver">21分制</span>
+          </div>
+          <div class="mw-subtitle">擬真 3D 羽球 · 觸控對打</div>
+          <p class="mw-hint">左手推搖桿跑位，右手按住蓄力或點按擊球。<br />等底部指示條進入青色甜區再出拍。</p>
+          <div class="mw-actions">
+            <button id="btn-mw-manual" type="button" class="mw-btn-primary">搖桿對打</button>
+            <button id="btn-mw-assist" type="button" class="mw-btn">輔助跑位</button>
+            <button id="btn-mw-demo" type="button" class="mw-btn">半速示範</button>
+          </div>
         </div>
       </div>
 
