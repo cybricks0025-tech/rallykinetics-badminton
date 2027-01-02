@@ -1,9 +1,10 @@
-const CACHE_NAME = 'rallykinetics-v2';
+const CACHE_NAME = 'rallykinetics-v3';
 
 const PRECACHE_URLS = [
   './',
   './index.html',
   './manifest.webmanifest',
+  './fonts/font.css',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon.svg',
