@@ -8,10 +8,11 @@ import { TouchControls } from './core/TouchControls.ts';
 import { ShuttlePhysics } from './physics/ShuttlePhysics.ts';
 import { buildBadmintonCourt } from './scene/CourtBuilder.ts';
 import { ShuttleVisual } from './scene/ShuttleVisual.ts';
+import { BiomechanicsOverlay, getCourtZoneLabel } from './character/BiomechanicsOverlay.ts';
 import { FOOTWORK_LABELS, type FootworkPreviewKind } from './character/FootworkSystem.ts';
 import { GlbHumanoidRig } from './character/GlbHumanoidRig.ts';
 import { GRIP_LIBRARY, type GripType } from './character/GripSystem.ts';
-import { PlayerController } from './character/PlayerController.ts';
+import { type FootworkAssistMode, PlayerController } from './character/PlayerController.ts';
 import { type LocomotionSlot, type RecordedPoseClip } from './character/RigAdapter.ts';
 import { STROKE_LIBRARY, getStrokePhaseLabel, type StrokeId } from './character/StrokeKinematics.ts';
 import { VideoPoseTracker } from './character/VideoPoseTracker.ts';
@@ -73,6 +74,8 @@ const touchControls = new TouchControls({
 const videoTracker = new VideoPoseTracker();
 const replay = new ReplaySystem();
 const autoDemo = new AutoDemoPilot();
+const bioOverlay = new BiomechanicsOverlay(scene);
+const isMobileQuery = new URLSearchParams(window.location.search).get('mobile') === '1';
 
 let slowMoIdx = 0;
 let isPaused = false;
@@ -280,7 +283,19 @@ const cycleCamera = () => {
 
 const cycleSlowMo = () => {
   slowMoIdx = (slowMoIdx + 1) % SLOW_MO_LEVELS.length;
-  hud.setSlowMoLabel(SLOW_MO_LEVELS[slowMoIdx]);
+  const scale = SLOW_MO_LEVELS[slowMoIdx];
+  hud.setSlowMoLabel(scale);
+  hud.setQuickSpeedLabel(scale);
+};
+
+const toggleHalfSpeed = () => {
+  const halfIdx = SLOW_MO_LEVELS.findIndex((s) => Math.abs(s - 0.5) < 0.05);
+  const current = SLOW_MO_LEVELS[slowMoIdx];
+  slowMoIdx = current < 0.99 || halfIdx < 0 ? 0 : halfIdx;
+  const scale = SLOW_MO_LEVELS[slowMoIdx];
+  hud.setSlowMoLabel(scale);
+  hud.setQuickSpeedLabel(scale);
+  hud.showToast(scale < 0.99 ? '半速觀察模式：½×' : '標準速度：1×', '可隨時切換觀察步法與揮拍細節', 'info');
 };
 
 const togglePause = () => {
@@ -320,26 +335,41 @@ const toggleSweetSpot = () => {
 };
 
 const SMART_ASSIST_PREF_KEY = 'rallykinetics.smartAssist';
-const setSmartAssist = (enabled: boolean, persist = true) => {
-  player.setSmartAssistEnabled(enabled);
-  hud.setSmartAssistEnabled(enabled);
+const ASSIST_MODE_PREF_KEY = 'rallykinetics.assistMode';
+const isValidAssistMode = (v: string | null): v is FootworkAssistMode =>
+  v === 'off' || v === 'smart' || v === 'auto_move';
+
+const setAssistMode = (mode: FootworkAssistMode, persist = true) => {
+  player.setAssistMode(mode);
+  hud.setAssistModeLabel(mode);
   if (persist) {
     try {
-      localStorage.setItem(SMART_ASSIST_PREF_KEY, enabled ? '1' : '0');
+      localStorage.setItem(ASSIST_MODE_PREF_KEY, mode);
+      localStorage.setItem(SMART_ASSIST_PREF_KEY, mode === 'off' ? '0' : '1');
     } catch {
       // Ignore storage errors
     }
   }
 };
 
+const cycleAssistMode = () => {
+  const next = player.cycleAssistMode();
+  setAssistMode(next, true);
+  const descMap: Record<FootworkAssistMode, [string, string]> = {
+    off: ['跑位模式：手動（硬核）', '關閉自動卡位，早揮拍將觸發真實揮空懲罰'],
+    smart: ['跑位模式：流暢輔助', '按住蓄力自動微步對位，並啟用 E / 智能擊球'],
+    auto_move: ['跑位模式：輔助跑位', '自動跑向落點並回中，專注抓底部甜區出拍時機'],
+  };
+  const [title, sub] = descMap[next];
+  hud.showToast(title, sub, 'info');
+};
+
+const setSmartAssist = (enabled: boolean, persist = true) => {
+  setAssistMode(enabled ? 'smart' : 'off', persist);
+};
+
 const toggleSmartAssist = () => {
-  const next = !player.isSmartAssistEnabled();
-  setSmartAssist(next, true);
-  hud.showToast(
-    next ? '流暢輔助：開啟' : '流暢輔助：關閉（硬核模式）',
-    next ? '按住蓄力自動微步卡位，並啟用 E 鍵智能擊球' : '關閉自動對位，早揮拍將觸發真實揮空懲罰',
-    'info'
-  );
+  cycleAssistMode();
 };
 
 const AUTO_HIGHLIGHT_PREF_KEY = 'rallykinetics.autoHighlight';
@@ -412,6 +442,7 @@ const handleVolumeChange = (vol01: number) => {
 const exitReplay = () => {
   if (!replay.isActive()) return;
   replay.stop();
+  bioOverlay.hide();
   cameraRig.setReplayOrbitActive(false);
   player.rig.resetLocomotionBlend?.();
   match.resetOpponentLocomotionBlend();
@@ -425,6 +456,7 @@ const startHighlightReplay = (
   durationSec = 2.2
 ): boolean => {
   if (!replay.startHighlight({ durationSec, focus, speed: 0.25 })) return false;
+  bioOverlay.hide();
   cameraRig.setReplayOrbitActive(true, true, focus);
   player.rig.resetLocomotionBlend?.();
   match.resetOpponentLocomotionBlend();
@@ -811,6 +843,51 @@ hud = new HudController({
   onToggleHelpers: toggleHelpers,
   onToggleSweetSpot: toggleSweetSpot,
   onToggleSmartAssist: toggleSmartAssist,
+  onCycleAssistMode: cycleAssistMode,
+  onToggleHalfSpeed: toggleHalfSpeed,
+  onToggleBioSkeleton: () => {
+    const opts = bioOverlay.getOptions();
+    bioOverlay.setOptions({ showSkeleton: !opts.showSkeleton });
+  },
+  onToggleBioAngles: () => {
+    const opts = bioOverlay.getOptions();
+    bioOverlay.setOptions({ showAngles: !opts.showAngles });
+  },
+  onToggleBioTrail: () => {
+    const opts = bioOverlay.getOptions();
+    bioOverlay.setOptions({ showRacketTrail: !opts.showRacketTrail });
+  },
+  onMobileWelcomeSelect: (choice) => {
+    void audio.unlock().then(() => refreshAudioHud());
+    hud.setMobileWelcomeVisible(false);
+    setTouchMode(true, false);
+    if (choice === 'manual') {
+      autoDemo.setEnabled(false);
+      hud.setAutoDemoState(false);
+      setAssistMode('smart', true);
+      slowMoIdx = 0;
+      hud.setSlowMoLabel(SLOW_MO_LEVELS[slowMoIdx]);
+      hud.setQuickSpeedLabel(SLOW_MO_LEVELS[slowMoIdx]);
+      hud.showToast('搖桿對打', '左手推搖桿跑位，右手按住蓄力出拍', 'info');
+    } else if (choice === 'assist') {
+      autoDemo.setEnabled(false);
+      hud.setAutoDemoState(false);
+      setAssistMode('auto_move', true);
+      slowMoIdx = 0;
+      hud.setSlowMoLabel(SLOW_MO_LEVELS[slowMoIdx]);
+      hud.setQuickSpeedLabel(SLOW_MO_LEVELS[slowMoIdx]);
+      hud.showToast('輔助跑位已開啟', '角色自動跑向落點，專注抓青色甜區出拍', 'info');
+    } else {
+      if (match.mode !== 'ai') applyMode('ai');
+      autoDemo.setEnabled(true);
+      hud.setAutoDemoState(true);
+      const halfIdx = SLOW_MO_LEVELS.findIndex((s) => Math.abs(s - 0.5) < 0.05);
+      slowMoIdx = halfIdx >= 0 ? halfIdx : 0;
+      hud.setSlowMoLabel(SLOW_MO_LEVELS[slowMoIdx]);
+      hud.setQuickSpeedLabel(SLOW_MO_LEVELS[slowMoIdx]);
+      hud.showToast('半速示範中', '½× 慢動作觀察雙邊步法與擊球動作', 'info');
+    }
+  },
   onToggleAutoHighlight: toggleAutoHighlight,
   onHighlightSkip: exitReplay,
   onHighlightInspect: promoteHighlightToManual,
@@ -1067,18 +1144,22 @@ cameraRig.setMode('bwf');
 applyMode('ai');
 hud.setCameraLabel(cameraRig.mode);
 hud.setSlowMoLabel(SLOW_MO_LEVELS[slowMoIdx]);
+hud.setQuickSpeedLabel(SLOW_MO_LEVELS[slowMoIdx]);
 refreshAudioHud();
 
-// Initialize mobile landscape touch mode from saved preference or coarse-pointer auto-detect
-let initialTouch = TouchControls.shouldAutoEnable();
-try {
-  const saved = localStorage.getItem(TOUCH_PREF_KEY);
-  if (saved === '1') initialTouch = true;
-  else if (saved === '0') initialTouch = false;
-} catch {
-  // Ignore storage errors
+// Initialize mobile landscape touch mode from ?mobile=1, saved preference, or coarse-pointer auto-detect
+let initialTouch = isMobileQuery || TouchControls.shouldAutoEnable();
+if (!isMobileQuery) {
+  try {
+    const saved = localStorage.getItem(TOUCH_PREF_KEY);
+    if (saved === '1') initialTouch = true;
+    else if (saved === '0') initialTouch = false;
+  } catch {
+    // Ignore storage errors
+  }
 }
 setTouchMode(initialTouch, false);
+hud.setMobileWelcomeVisible(isMobileQuery);
 
 // Initialize Sweet-Spot Timing System preference (default ON)
 let initialSweetSpot = true;
@@ -1090,15 +1171,17 @@ try {
 }
 setSweetSpot(initialSweetSpot, false);
 
-// Initialize Smart Assist preference (default ON for smooth hold-to-charge & long rallies)
-let initialSmartAssist = true;
+// Initialize Footwork Assist mode (default 'smart', supports 'off' | 'smart' | 'auto_move')
+let initialAssistMode: FootworkAssistMode = 'smart';
 try {
+  const savedAM = localStorage.getItem(ASSIST_MODE_PREF_KEY);
   const savedSA = localStorage.getItem(SMART_ASSIST_PREF_KEY);
-  if (savedSA === '0') initialSmartAssist = false;
+  if (isValidAssistMode(savedAM)) initialAssistMode = savedAM;
+  else if (savedSA === '0') initialAssistMode = 'off';
 } catch {
   // Ignore storage errors
 }
-setSmartAssist(initialSmartAssist, false);
+setAssistMode(initialAssistMode, false);
 
 // Initialize Auto Rally Highlight Replay preference (default ON)
 let initialAutoHighlight = true;
@@ -1268,8 +1351,27 @@ function animate(now: number): void {
           focusHipY
         );
         if (isHl) {
+          bioOverlay.hide();
           hud.updateHighlightProgress(step.progress01);
         } else {
+          const focusRig =
+            rState.focus === 'opponent' ? match.getOpponentRig() : player.rig;
+          const focusPos = rState.focus === 'opponent' ? f.opponentPos : f.playerPos;
+          const focusPhase =
+            rState.focus === 'opponent'
+              ? (f.opponentPhaseLabel ?? '')
+              : (f.playerPhaseLabel ?? '');
+          const facingSign: 1 | -1 = rState.focus === 'opponent' ? -1 : 1;
+          const trail = replay.getRacketTrail(rState.focus, 42);
+          const angles = bioOverlay.update(rState.focus !== 'court', focusRig, trail);
+          const zoneLabel =
+            rState.focus === 'court' ? '全場' : getCourtZoneLabel(focusPos, facingSign);
+          hud.updateReplayBiomechanics(
+            zoneLabel,
+            focusPhase,
+            angles,
+            bioOverlay.getOptions()
+          );
           hud.updateReplayDeck(rState);
         }
         renderer.render(scene, cameraRig.camera);
@@ -1417,6 +1519,8 @@ function animate(now: number): void {
       playerMode: pState.mode,
       playerStroking: pState.isStroking,
       playerLegIK: pState.legIK,
+      playerRacketHeadPos: player.rig.getRacketHeadWorldPosition(),
+      playerPhaseLabel: player.getPhaseLabel(),
       opponentVisible: oppState.visible,
       opponentPos: oppState.pos,
       opponentPose: oppState.pose,
@@ -1425,6 +1529,8 @@ function animate(now: number): void {
       opponentMode: oppState.mode,
       opponentStroking: oppState.isStroking,
       opponentLegIK: oppState.legIK,
+      opponentRacketHeadPos: match.getOpponentRig().getRacketHeadWorldPosition(),
+      opponentPhaseLabel: oppState.isStroking ? '揮拍擊球' : oppState.mode,
     });
   } else if (poseLabOpen && poseLabPlaying) {
     // Loop Pose Lab animation smoothly at 0.45x slow-mo for hands-free inspection!
@@ -1475,10 +1581,17 @@ function animate(now: number): void {
   cameraRig.update(realDt, player.position, racketHandPos, shuttle.position, isPaused);
   renderer.render(scene, cameraRig.camera);
 
-  // Update contextual chance-ball banner, hold-to-charge gauge & touch button glow
+  // Update contextual chance-ball banner, hold-to-charge gauge, foot ring & touch button glow
   const shotCtx = player.evaluateShotContext(shuttle);
   const inLiveRally =
     !autoDemo.enabled && (match.mode !== 'ai' || match.rules.phase === 'rally');
+  const showFootRing =
+    inLiveRally && (player.getAssistMode() === 'auto_move' || shotCtx.charging);
+  courtRefs.updatePlayerFootRing(
+    player.position,
+    showFootRing,
+    shotCtx.charging ? '#fbbf24' : '#22d3ee'
+  );
   hud.updateChargeHud(shotCtx, input.isTouchMode(), inLiveRally);
   touchControls.updateContextualState(
     inLiveRally ? shotCtx.mode : 'idle',
@@ -1581,6 +1694,20 @@ requestAnimationFrame(animate);
   },
   setSmartAssistEnabled(enabled: boolean) {
     setSmartAssist(Boolean(enabled), false);
+  },
+  setAssistMode(mode: FootworkAssistMode) {
+    if (isValidAssistMode(mode)) {
+      setAssistMode(mode, false);
+    }
+  },
+  getAssistMode() {
+    return player.getAssistMode();
+  },
+  setBioOverlayOptions(opts: { showSkeleton?: boolean; showAngles?: boolean; showRacketTrail?: boolean }) {
+    bioOverlay.setOptions(opts);
+  },
+  showMobileWelcome(visible: boolean) {
+    hud.setMobileWelcomeVisible(Boolean(visible));
   },
   getShotContext() {
     return player.evaluateShotContext(shuttle);

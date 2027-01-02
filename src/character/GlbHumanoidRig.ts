@@ -38,6 +38,7 @@ import type {
   LegIKFrame,
   LocomotionMocapBinding,
   LocomotionSlot,
+  OverlayJointKey,
   RigAppearancePalette,
 } from './RigAdapter.ts';
 
@@ -1746,6 +1747,33 @@ export class GlbHumanoidRig implements ICharacterRig {
 
   public getRacketWorldPoint(out: Vector3): Vector3 {
     this.racket.headPoint.getWorldPosition(out);
+    return out;
+  }
+
+  public getJointWorldPositions(): Partial<Record<OverlayJointKey, Vector3>> {
+    this.root.updateMatrixWorld(true);
+    const out: Partial<Record<OverlayJointKey, Vector3>> = {};
+    const add = (k: OverlayJointKey, bone: Bone | undefined) => {
+      if (bone) out[k] = bone.getWorldPosition(new Vector3());
+    };
+    add('hips', this.bones.hips);
+    add('spine', this.bones.spine);
+    add('chest', this.bones.chest);
+    add('head', this.bones.head);
+    add('lShoulder', this.bones.lUpperArm);
+    add('lElbow', this.bones.lForearm);
+    add('lWrist', this.bones.lHand);
+    add('rShoulder', this.bones.rUpperArm);
+    add('rElbow', this.bones.rForearm);
+    add('rWrist', this.bones.rHand);
+    add('lHip', this.bones.lThigh);
+    add('lKnee', this.bones.lShin);
+    add('lAnkle', this.bones.lFoot);
+    add('lToe', this.bones.lToe);
+    add('rHip', this.bones.rThigh);
+    add('rKnee', this.bones.rShin);
+    add('rAnkle', this.bones.rFoot);
+    add('rToe', this.bones.rToe);
     return out;
   }
 

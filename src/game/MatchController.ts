@@ -249,6 +249,10 @@ export class MatchController {
     return this.opponentPos;
   }
 
+  public getOpponentRig(): ICharacterRig {
+    return this.opponentRig;
+  }
+
   public getOpponentReplayState(): {
     visible: boolean;
     pos: Vector3;

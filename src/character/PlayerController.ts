@@ -17,6 +17,7 @@ import {
 import { ShuttlePhysics } from '../physics/ShuttlePhysics.ts';
 import { type ShotRealismContext, solveShotVelocity } from '../physics/TrajectorySolver.ts';
 import { classifyArmCategory, type ArmIKTarget } from './ArmIKSolver.ts';
+import { getCourtZoneLabel } from './BiomechanicsOverlay.ts';
 import {
   FootworkController,
   type FootworkPreviewKind,
@@ -61,6 +62,8 @@ import {
 
 export type ShotIntent = 'clear_lift' | 'smash_drive' | 'drop_net' | 'smart_hit';
 
+export type FootworkAssistMode = 'off' | 'smart' | 'auto_move';
+
 export type ShotContextMode = 'idle' | 'smash_chance' | 'drive_chance' | 'net_chance' | 'defense';
 
 export interface ShotContextReadout {
@@ -70,6 +73,11 @@ export interface ShotContextReadout {
   charge01: number;
   inSweetWindow: boolean;
   timingProgress01: number;
+  timingDeltaSec: number | null;
+  sweetSpotState: 'off' | 'approaching' | 'sweet_spot' | 'super_smash' | 'late';
+  isStroking: boolean;
+  phaseLabel: string;
+  courtZone: string;
 }
 
 export interface SweetSpotReadout {
@@ -139,7 +147,7 @@ export class PlayerController {
   private pendingReachDistXZ = 0;
   private pendingIsBackhandOverhead = false;
   private sweetSpotEnabled = true;
-  private smartAssistEnabled = true;
+  private assistMode: FootworkAssistMode = 'smart';
   private chargeIntent: ShotIntent | null = null;
   private chargeSec = 0;
   private guideStepSpeed = 5.4;
@@ -515,15 +523,34 @@ export class PlayerController {
   }
 
   public setSmartAssistEnabled(enabled: boolean): void {
-    this.smartAssistEnabled = enabled;
-    if (!enabled) {
+    this.setAssistMode(enabled ? 'smart' : 'off');
+  }
+
+  public isSmartAssistEnabled(): boolean {
+    return this.assistMode !== 'off';
+  }
+
+  public setAssistMode(mode: FootworkAssistMode): void {
+    this.assistMode = mode;
+    if (mode === 'off') {
       this.chargeIntent = null;
       this.chargeSec = 0;
     }
   }
 
-  public isSmartAssistEnabled(): boolean {
-    return this.smartAssistEnabled;
+  public getAssistMode(): FootworkAssistMode {
+    return this.assistMode;
+  }
+
+  public cycleAssistMode(): FootworkAssistMode {
+    const next: FootworkAssistMode =
+      this.assistMode === 'smart'
+        ? 'auto_move'
+        : this.assistMode === 'auto_move'
+          ? 'off'
+          : 'smart';
+    this.setAssistMode(next);
+    return next;
   }
 
   public resolveSmartIntent(
@@ -557,6 +584,9 @@ export class PlayerController {
   public evaluateShotContext(shuttle: ShuttlePhysics): ShotContextReadout {
     const charging = this.chargeIntent !== null;
     const charge01 = MathUtils.clamp(this.chargeSec / 0.34, 0, 1);
+    const isStroking = Boolean(this.activeStroke);
+    const phaseLabel = this.getPhaseLabel();
+    const courtZone = getCourtZoneLabel(this.position, 1);
     if (!shuttle.active || shuttle.lastHitter === 'player') {
       return {
         mode: 'idle',
@@ -565,6 +595,11 @@ export class PlayerController {
         charge01,
         inSweetWindow: false,
         timingProgress01: 0,
+        timingDeltaSec: null,
+        sweetSpotState: this.sweetSpotEnabled ? 'approaching' : 'off',
+        isStroking,
+        phaseLabel,
+        courtZone,
       };
     }
     const ss = this.evaluateIncomingSweetSpot(shuttle);
@@ -576,6 +611,11 @@ export class PlayerController {
         charge01,
         inSweetWindow: false,
         timingProgress01: 0,
+        timingDeltaSec: null,
+        sweetSpotState: this.sweetSpotEnabled ? 'approaching' : 'off',
+        isStroking,
+        phaseLabel,
+        courtZone,
       };
     }
     const opt = ss.optimalPoint;
@@ -602,23 +642,41 @@ export class PlayerController {
       charge01,
       inSweetWindow: ss.state === 'sweet_spot' || ss.state === 'super_smash',
       timingProgress01: MathUtils.clamp(ss.ringProgress, 0, 1),
+      timingDeltaSec: ss.timingDeltaSec,
+      sweetSpotState: this.sweetSpotEnabled ? ss.state : 'off',
+      isStroking,
+      phaseLabel,
+      courtZone,
     };
   }
 
-  /** Smooth footwork intercept magnetism when charging or gliding toward the shuttle. */
+  /** Smooth footwork intercept magnetism when charging, gliding, or in CourtLab-style auto_move mode. */
   public computeAssistMove(
     shuttle: ShuttlePhysics,
     rawMoveX: number,
     rawMoveZ: number
   ): { moveX: number; moveZ: number } {
-    if (
-      !this.smartAssistEnabled ||
-      !shuttle.active ||
-      shuttle.lastHitter === 'player' ||
-      this.activeStroke
-    ) {
+    if (this.assistMode === 'off' || this.activeStroke) {
       return { moveX: rawMoveX, moveZ: rawMoveZ };
     }
+    const inputLen = Math.hypot(rawMoveX, rawMoveZ);
+
+    // CourtLab-style auto_move: automatically glides to intercept pocket when ball is incoming,
+    // and smoothly recovers toward ready base after striking, while manual stick input overrides smoothly.
+    if (this.assistMode === 'auto_move') {
+      if (!shuttle.active || shuttle.lastHitter === 'player') {
+        if (inputLen > 0.25) return { moveX: rawMoveX, moveZ: rawMoveZ };
+        const hx = PLAYER.READY_HOME_X - this.position.x;
+        const hz = Math.min(4.15, PLAYER.READY_HOME_Z) - this.position.z;
+        const hDist = Math.hypot(hx, hz);
+        if (hDist <= 0.25) return { moveX: rawMoveX, moveZ: rawMoveZ };
+        const mag = Math.min(0.78, hDist / 0.55);
+        return { moveX: (hx / hDist) * mag, moveZ: (hz / hDist) * mag };
+      }
+    } else if (!shuttle.active || shuttle.lastHitter === 'player') {
+      return { moveX: rawMoveX, moveZ: rawMoveZ };
+    }
+
     const ss = this.evaluateIncomingSweetSpot(shuttle);
     if (!ss) return { moveX: rawMoveX, moveZ: rawMoveZ };
 
@@ -633,11 +691,16 @@ export class PlayerController {
 
     const dirX = dx / dist;
     const dirZ = dz / dist;
-    const inputLen = Math.hypot(rawMoveX, rawMoveZ);
     const dot = inputLen > 0.1 ? (rawMoveX * dirX + rawMoveZ * dirZ) / inputLen : 0;
 
     let blend = 0;
-    if (this.chargeIntent !== null && dist <= 3.6 && dot >= -0.35) {
+    if (this.assistMode === 'auto_move') {
+      if (inputLen <= 0.35) {
+        const mag = Math.min(1, dist / 0.32);
+        return { moveX: dirX * mag, moveZ: dirZ * mag };
+      }
+      if (dot >= -0.2) blend = 0.45;
+    } else if (this.chargeIntent !== null && dist <= 3.6 && dot >= -0.35) {
       blend = inputLen < 0.15 ? 0.92 : 0.72;
     } else if (inputLen > 0.15 && dist <= 1.55 && dot > 0.25) {
       blend = 0.26;

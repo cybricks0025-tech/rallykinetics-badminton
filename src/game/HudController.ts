@@ -3,8 +3,9 @@ import {
   type CameraMode,
   type DrillMode,
 } from '../config/constants.ts';
+import type { JointAnglesReadout } from '../character/BiomechanicsOverlay.ts';
 import { type GripInfo } from '../character/GripSystem.ts';
-import type { ShotContextReadout } from '../character/PlayerController.ts';
+import type { FootworkAssistMode, ShotContextReadout } from '../character/PlayerController.ts';
 import { type LocomotionMocapBinding, type LocomotionSlot, type MocapBinding } from '../character/RigAdapter.ts';
 import { STROKE_LIBRARY, type StrokeId } from '../character/StrokeKinematics.ts';
 import type { RacketContactInfo } from '../physics/RacketContact.ts';
@@ -26,6 +27,12 @@ export interface HudCallbacks {
   onToggleHelpers: () => void;
   onToggleSweetSpot?: () => void;
   onToggleSmartAssist?: () => void;
+  onCycleAssistMode?: () => void;
+  onToggleHalfSpeed?: () => void;
+  onToggleBioSkeleton?: () => void;
+  onToggleBioAngles?: () => void;
+  onToggleBioTrail?: () => void;
+  onMobileWelcomeSelect?: (choice: 'manual' | 'assist' | 'demo') => void;
   onToggleAutoHighlight?: () => void;
   onHighlightSkip?: () => void;
   onHighlightInspect?: () => void;
@@ -101,6 +108,8 @@ export class HudController {
   private readonly btnHelpers = document.getElementById('btn-helpers')!;
   private readonly btnSweetSpot = document.getElementById('btn-sweetspot')!;
   private readonly btnSmartAssist = document.getElementById('btn-smart-assist')!;
+  private readonly btnMobileAssist = document.getElementById('btn-mobile-assist')!;
+  private readonly btnMobileSpeed = document.getElementById('btn-mobile-speed')!;
   private readonly btnAutoHighlight = document.getElementById('btn-auto-highlight')!;
   private readonly highlightBannerEl = document.getElementById('hud-highlight-banner')!;
   private readonly hlMetaEl = document.getElementById('hl-meta')!;
@@ -109,8 +118,19 @@ export class HudController {
   private readonly btnHlSkip = document.getElementById('btn-hl-skip')!;
   private readonly chargeMeterEl = document.getElementById('hud-charge-meter')!;
   private readonly chargeLabelEl = document.getElementById('hud-charge-label')!;
+  private readonly chargeTimerEl = document.getElementById('hud-charge-timer')!;
   private readonly chargeTrackEl = document.getElementById('hud-charge-track')!;
   private readonly chargeFillEl = document.getElementById('hud-charge-fill')!;
+  private readonly replayBioToolsEl = document.getElementById('replay-bio-tools')!;
+  private readonly btnBioSkeleton = document.getElementById('btn-bio-skeleton')!;
+  private readonly btnBioAngles = document.getElementById('btn-bio-angles')!;
+  private readonly btnBioTrail = document.getElementById('btn-bio-trail')!;
+  private readonly replayAnglesPillEl = document.getElementById('replay-angles-pill')!;
+  private readonly replayZoneLabelEl = document.getElementById('replay-zone-label')!;
+  private readonly mobileWelcomeEl = document.getElementById('mobile-welcome-overlay')!;
+  private readonly btnMwManual = document.getElementById('btn-mw-manual')!;
+  private readonly btnMwAssist = document.getElementById('btn-mw-assist')!;
+  private readonly btnMwDemo = document.getElementById('btn-mw-demo')!;
   private readonly btnFeed = document.getElementById('btn-feed')!;
   private readonly btnAutoDemo = document.getElementById('btn-auto-demo')!;
   private readonly btnDynamicCam = document.getElementById('btn-dynamic-cam')!;
@@ -318,7 +338,19 @@ export class HudController {
     this.btnGrip.addEventListener('click', callbacks.onCycleGripPreview);
     this.btnHelpers.addEventListener('click', callbacks.onToggleHelpers);
     this.btnSweetSpot.addEventListener('click', () => callbacks.onToggleSweetSpot?.());
-    this.btnSmartAssist.addEventListener('click', () => callbacks.onToggleSmartAssist?.());
+    this.btnSmartAssist.addEventListener('click', () =>
+      (callbacks.onCycleAssistMode ?? callbacks.onToggleSmartAssist)?.()
+    );
+    this.btnMobileAssist.addEventListener('click', () =>
+      (callbacks.onCycleAssistMode ?? callbacks.onToggleSmartAssist)?.()
+    );
+    this.btnMobileSpeed.addEventListener('click', () => callbacks.onToggleHalfSpeed?.());
+    this.btnBioSkeleton.addEventListener('click', () => callbacks.onToggleBioSkeleton?.());
+    this.btnBioAngles.addEventListener('click', () => callbacks.onToggleBioAngles?.());
+    this.btnBioTrail.addEventListener('click', () => callbacks.onToggleBioTrail?.());
+    this.btnMwManual.addEventListener('click', () => callbacks.onMobileWelcomeSelect?.('manual'));
+    this.btnMwAssist.addEventListener('click', () => callbacks.onMobileWelcomeSelect?.('assist'));
+    this.btnMwDemo.addEventListener('click', () => callbacks.onMobileWelcomeSelect?.('demo'));
     this.btnAutoHighlight.addEventListener('click', () => callbacks.onToggleAutoHighlight?.());
     this.btnHlSkip.addEventListener('click', () => callbacks.onHighlightSkip?.());
     this.btnHlInspect.addEventListener('click', () => callbacks.onHighlightInspect?.());
@@ -727,8 +759,32 @@ export class HudController {
   }
 
   public setSmartAssistEnabled(enabled: boolean): void {
-    this.btnSmartAssist.classList.toggle('active', enabled);
-    this.btnSmartAssist.textContent = enabled ? '流暢輔助：開' : '流暢輔助：關';
+    this.setAssistModeLabel(enabled ? 'smart' : 'off');
+  }
+
+  public setAssistModeLabel(mode: FootworkAssistMode): void {
+    const labelMap: Record<FootworkAssistMode, string> = {
+      off: '手動跑位',
+      smart: '流暢輔助',
+      auto_move: '輔助跑位',
+    };
+    const label = labelMap[mode];
+    const isAssisted = mode !== 'off';
+    this.btnSmartAssist.classList.toggle('active', isAssisted);
+    this.btnSmartAssist.textContent = `跑位：${label}`;
+    this.btnMobileAssist.classList.toggle('active', isAssisted);
+    this.btnMobileAssist.classList.toggle('highlight', mode === 'auto_move');
+    this.btnMobileAssist.textContent = label;
+  }
+
+  public setQuickSpeedLabel(scale: number): void {
+    const label = scale <= 0.26 ? '¼×' : scale <= 0.55 ? '½×' : '1×';
+    this.btnMobileSpeed.textContent = label;
+    this.btnMobileSpeed.classList.toggle('highlight', scale < 0.99);
+  }
+
+  public setMobileWelcomeVisible(visible: boolean): void {
+    this.mobileWelcomeEl.classList.toggle('hidden', !visible);
   }
 
   public setAutoHighlightEnabled(enabled: boolean): void {
@@ -746,7 +802,7 @@ export class HudController {
     isTouchMode: boolean,
     inRally: boolean
   ): void {
-    if (!inRally || (!ctx.charging && ctx.mode !== 'smash_chance')) {
+    if (!inRally) {
       this.chargeMeterEl.className = 'charge-meter hidden';
       return;
     }
@@ -756,17 +812,61 @@ export class HudController {
       this.chargeTrackEl.classList.remove('hidden');
       this.chargeFillEl.style.width = `${Math.round(ctx.charge01 * 100)}%`;
       this.chargeLabelEl.textContent = ctx.inSweetWindow
-        ? '⚡ 甜區就緒 · 立即放開出拍！'
+        ? '甜區就緒 · 立即放開出拍！'
         : ctx.mode === 'smash_chance'
           ? '蓄力跳殺架拍中… 到點自動轟出'
           : '蓄力架拍中… 放開即可擊球';
-    } else {
+      this.chargeTimerEl.textContent = `${Math.round(ctx.charge01 * 100)}%`;
+      return;
+    }
+
+    if (ctx.isStroking) {
+      this.chargeMeterEl.className = 'charge-meter phase-active';
+      this.chargeTrackEl.classList.add('hidden');
+      this.chargeLabelEl.textContent = `${ctx.courtZone} · ${ctx.phaseLabel}`;
+      this.chargeTimerEl.textContent = '';
+      return;
+    }
+
+    if (ctx.timingDeltaSec !== null) {
+      const remSec = Math.max(0, ctx.timingDeltaSec + 0.14);
+      const pct = Math.max(0, Math.min(1, ctx.timingProgress01)) * 100;
+      this.chargeTrackEl.classList.remove('hidden');
+      this.chargeFillEl.style.width = `${pct.toFixed(1)}%`;
+      this.chargeTimerEl.textContent = `${remSec.toFixed(2)} s`;
+
+      if (ctx.sweetSpotState === 'super_smash') {
+        this.chargeMeterEl.className = 'charge-meter timing-super';
+        this.chargeLabelEl.textContent = '⚡ 超級甜區 · 立即扣殺！';
+      } else if (ctx.sweetSpotState === 'sweet_spot') {
+        this.chargeMeterEl.className = 'charge-meter timing-sweet';
+        this.chargeLabelEl.textContent = '甜區命中窗口 · 出拍！';
+      } else if (ctx.sweetSpotState === 'late') {
+        this.chargeMeterEl.className = 'charge-meter timing-late';
+        this.chargeLabelEl.textContent = '球點偏低 · 快挑球 / 護網';
+      } else if (ctx.mode === 'smash_chance') {
+        this.chargeMeterEl.className = 'charge-meter timing-approaching chance-smash';
+        this.chargeLabelEl.textContent = isTouchMode
+          ? '殺球機會 · 按住「殺 / 平抽」跳殺'
+          : '殺球機會 · 按住 右鍵 / K / E 跳殺';
+      } else {
+        this.chargeMeterEl.className = 'charge-meter timing-approaching';
+        this.chargeLabelEl.textContent = '等指示條進入青色甜區';
+      }
+      return;
+    }
+
+    if (ctx.mode === 'smash_chance') {
       this.chargeMeterEl.className = 'charge-meter chance-smash';
       this.chargeTrackEl.classList.add('hidden');
+      this.chargeTimerEl.textContent = '';
       this.chargeLabelEl.textContent = isTouchMode
-        ? '⚡ 殺球機會 · 按住「殺球！」或「智能」跳殺'
-        : '⚡ 殺球機會 · 按住 右鍵 / K / E 蓄力跳殺';
+        ? '殺球機會 · 按住「殺 / 平抽」或「智能」跳殺'
+        : '殺球機會 · 按住 右鍵 / K / E 蓄力跳殺';
+      return;
     }
+
+    this.chargeMeterEl.className = 'charge-meter hidden';
   }
 
   public showContactRadar(
@@ -814,13 +914,16 @@ export class HudController {
     subtitle?: string
   ): void {
     const isHighlight = active && mode === 'highlight';
+    const isManual = active && !isHighlight;
     this.btnReplay.classList.toggle('highlight', active);
     this.btnReplay.textContent = !active
       ? '回放 (C)'
       : isHighlight
         ? '跳過回放 (C)'
         : '結束回放 (C)';
-    this.replayDeckEl.classList.toggle('hidden', !active || isHighlight);
+    document.body.classList.toggle('replay-manual-active', isManual);
+    this.replayBioToolsEl.classList.toggle('hidden', !isManual);
+    this.replayDeckEl.classList.toggle('hidden', !isManual);
     this.highlightBannerEl.classList.toggle('hidden', !isHighlight);
     if (isHighlight) {
       if (subtitle) this.hlMetaEl.textContent = subtitle;
@@ -829,6 +932,27 @@ export class HudController {
     }
     this.replayBadgeEl.classList.add('hidden');
     this.syncModalOverlayClass();
+  }
+
+  public updateReplayBiomechanics(
+    zoneLabel: string,
+    phaseLabel: string,
+    angles: JointAnglesReadout,
+    opts: { showSkeleton: boolean; showAngles: boolean; showRacketTrail: boolean }
+  ): void {
+    this.btnBioSkeleton.classList.toggle('active', opts.showSkeleton);
+    this.btnBioAngles.classList.toggle('active', opts.showAngles);
+    this.btnBioTrail.classList.toggle('active', opts.showRacketTrail);
+
+    const parts = [zoneLabel, phaseLabel].filter(Boolean);
+    this.replayZoneLabelEl.textContent = parts.join(' · ');
+
+    this.replayAnglesPillEl.classList.toggle('hidden', !opts.showAngles);
+    if (opts.showAngles) {
+      const fmt = (deg: number | null) => (deg === null ? '--°' : `${Math.round(deg)}°`);
+      this.replayAnglesPillEl.textContent =
+        `右肘 ${fmt(angles.elbowDeg)} · 右髖 ${fmt(angles.hipDeg)} · 右膝 ${fmt(angles.kneeDeg)} · 右踝 ${fmt(angles.ankleDeg)}`;
+    }
   }
 
   public updateReplayDeck(state: ReplayStateInfo): void {

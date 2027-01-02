@@ -62,6 +62,26 @@ export interface RigAppearancePalette {
   shoeColor: string;
 }
 
+export type OverlayJointKey =
+  | 'hips'
+  | 'spine'
+  | 'chest'
+  | 'head'
+  | 'lShoulder'
+  | 'lElbow'
+  | 'lWrist'
+  | 'rShoulder'
+  | 'rElbow'
+  | 'rWrist'
+  | 'lHip'
+  | 'lKnee'
+  | 'lAnkle'
+  | 'lToe'
+  | 'rHip'
+  | 'rKnee'
+  | 'rAnkle'
+  | 'rToe';
+
 export interface ICharacterRig {
   readonly root: Group;
   setAppearance?(palette: RigAppearancePalette): void;
@@ -87,6 +107,7 @@ export interface ICharacterRig {
   getLeftHandWorldPosition(): Vector3;
   getRightShoulderWorldPosition(): Vector3;
   getRacketWorldPoint(out: Vector3): Vector3;
+  getJointWorldPositions?(): Partial<Record<OverlayJointKey, Vector3>>;
   setVisible(visible: boolean): void;
   dispose(): void;
 }

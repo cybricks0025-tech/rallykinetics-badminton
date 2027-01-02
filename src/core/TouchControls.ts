@@ -130,7 +130,12 @@ export class TouchControls {
     }
     this.btnSmash.classList.toggle('smash-opportunity', !isPlayerServe && mode === 'smash_chance');
     this.btnSmash.classList.toggle('drive-mode', !isPlayerServe && mode === 'drive_chance');
+    this.btnSmash.classList.toggle(
+      'dimmed',
+      !isPlayerServe && mode !== 'idle' && mode !== 'smash_chance' && mode !== 'drive_chance'
+    );
     this.btnDrop.classList.toggle('net-opportunity', !isPlayerServe && mode === 'net_chance');
+    this.btnClear.classList.toggle('recommended', !isPlayerServe && mode === 'defense');
 
     const deg = `${Math.round(Math.max(0, Math.min(1, charge01)) * 360)}deg`;
     const btnMap: [HTMLElement, ShotIntent][] = [

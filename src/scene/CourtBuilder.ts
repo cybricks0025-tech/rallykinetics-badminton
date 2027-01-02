@@ -62,6 +62,7 @@ export interface CourtVisualRefs {
     ringProgress?: number
   ) => void;
   updateAimReticle: (pos: Vector3 | null, active: boolean) => void;
+  updatePlayerFootRing: (pos: Vector3 | null, visible: boolean, colorHex?: string) => void;
   updateArena: (dt: number) => void;
   updateScoreboard: (state: CourtsideScoreboardState) => void;
   triggerNetRipple: (hitX: number, hitY: number, dirZ: number, strength?: number) => void;
@@ -1613,6 +1614,19 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
   aimReticle.add(aimRing);
   scene.add(aimReticle);
 
+  const playerFootRingMat = new MeshBasicMaterial({
+    color: '#22d3ee',
+    side: DoubleSide,
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+  });
+  const playerFootRing = new Mesh(new RingGeometry(0.29, 0.34, 40), playerFootRingMat);
+  playerFootRing.rotation.x = -Math.PI / 2;
+  playerFootRing.position.y = 0.012;
+  playerFootRing.visible = false;
+  scene.add(playerFootRing);
+
   let helpersEnabled = true;
 
   return {
@@ -1683,6 +1697,15 @@ export function buildBadmintonCourt(scene: Scene, renderer?: WebGLRenderer): Cou
       }
       aimReticle.visible = true;
       aimReticle.position.set(pos.x, 0, pos.z);
+    },
+    updatePlayerFootRing(pos: Vector3 | null, visible: boolean, colorHex = '#22d3ee') {
+      if (!pos || !visible) {
+        playerFootRing.visible = false;
+        return;
+      }
+      playerFootRing.visible = true;
+      playerFootRing.position.set(pos.x, 0.012, pos.z);
+      playerFootRingMat.color.set(colorHex);
     },
     triggerNetRipple(hitX: number, hitY: number, dirZ: number, strength = 1.0) {
       rippleTime = 0;

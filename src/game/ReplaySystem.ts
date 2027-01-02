@@ -19,6 +19,8 @@ export interface ReplaySnapshot {
   playerMode: string;
   playerStroking: boolean;
   playerLegIK?: LegIKFrame;
+  playerRacketHeadPos?: Vector3;
+  playerPhaseLabel?: string;
   opponentVisible: boolean;
   opponentPos: Vector3;
   opponentPose: SkeletonPose;
@@ -27,6 +29,8 @@ export interface ReplaySnapshot {
   opponentMode: string;
   opponentStroking: boolean;
   opponentLegIK?: LegIKFrame;
+  opponentRacketHeadPos?: Vector3;
+  opponentPhaseLabel?: string;
 }
 
 export interface ReplayStateInfo {
@@ -118,6 +122,8 @@ export class ReplaySystem {
       playerMode: snapshot.playerMode,
       playerStroking: snapshot.playerStroking,
       playerLegIK: cloneLegIK(snapshot.playerLegIK),
+      playerRacketHeadPos: snapshot.playerRacketHeadPos?.clone(),
+      playerPhaseLabel: snapshot.playerPhaseLabel,
       opponentVisible: snapshot.opponentVisible,
       opponentPos: snapshot.opponentPos.clone(),
       opponentPose: clonePose(snapshot.opponentPose),
@@ -126,6 +132,8 @@ export class ReplaySystem {
       opponentMode: snapshot.opponentMode,
       opponentStroking: snapshot.opponentStroking,
       opponentLegIK: cloneLegIK(snapshot.opponentLegIK),
+      opponentRacketHeadPos: snapshot.opponentRacketHeadPos?.clone(),
+      opponentPhaseLabel: snapshot.opponentPhaseLabel,
     };
 
     if (this.buffer.length >= MAX_FRAMES) {
@@ -265,6 +273,19 @@ export class ReplaySystem {
     if (!this.active || this.ordered.length === 0) return null;
     const idx = Math.min(this.ordered.length - 1, Math.max(0, Math.floor(this.playbackCursor)));
     return this.ordered[idx];
+  }
+
+  public getRacketTrail(focus: ReplayFocus, maxPoints = 42): Vector3[] {
+    if (!this.active || this.ordered.length === 0 || focus === 'court') return [];
+    const currIdx = Math.min(this.ordered.length - 1, Math.max(0, Math.floor(this.playbackCursor)));
+    const startIdx = Math.max(0, currIdx - Math.max(1, maxPoints) + 1);
+    const out: Vector3[] = [];
+    for (let i = startIdx; i <= currIdx; i++) {
+      const f = this.ordered[i];
+      const pt = focus === 'opponent' ? f.opponentRacketHeadPos : f.playerRacketHeadPos;
+      if (pt) out.push(pt);
+    }
+    return out;
   }
 
   public getState(): ReplayStateInfo {

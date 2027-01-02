@@ -23,7 +23,7 @@ import {
 import { type GripVisualState } from './GripSystem.ts';
 import { computeClampedHipDrop, LEG_IK, solveTwoBoneLegIK } from './LegIKSolver.ts';
 import { buildDetailedRacket, type RacketAssembly } from './RacketBuilder.ts';
-import { type ICharacterRig, type LegIKFrame, type RigAppearancePalette } from './RigAdapter.ts';
+import { type ICharacterRig, type LegIKFrame, type OverlayJointKey, type RigAppearancePalette } from './RigAdapter.ts';
 
 export type Vec3Tuple = [number, number, number];
 
@@ -758,6 +758,33 @@ export class HumanoidRig implements ICharacterRig {
 
   public getRacketWorldPoint(out: Vector3): Vector3 {
     this.racket.headPoint.getWorldPosition(out);
+    return out;
+  }
+
+  public getJointWorldPositions(): Partial<Record<OverlayJointKey, Vector3>> {
+    this.root.updateMatrixWorld(true);
+    const out: Partial<Record<OverlayJointKey, Vector3>> = {};
+    const add = (k: OverlayJointKey, obj: Group) => {
+      out[k] = obj.getWorldPosition(new Vector3());
+    };
+    add('hips', this.hips);
+    add('spine', this.spine);
+    add('chest', this.chest);
+    add('head', this.head);
+    add('lShoulder', this.lShoulder);
+    add('lElbow', this.lElbow);
+    add('lWrist', this.lWrist);
+    add('rShoulder', this.rShoulder);
+    add('rElbow', this.rElbow);
+    add('rWrist', this.rWrist);
+    add('lHip', this.lHip);
+    add('lKnee', this.lKnee);
+    add('lAnkle', this.lAnkle);
+    add('lToe', this.lToe);
+    add('rHip', this.rHip);
+    add('rKnee', this.rKnee);
+    add('rAnkle', this.rAnkle);
+    add('rToe', this.rToe);
     return out;
   }
 
