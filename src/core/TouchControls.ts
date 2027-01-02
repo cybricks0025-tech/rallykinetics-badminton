@@ -168,9 +168,11 @@ export class TouchControls {
   }
 
   private syncRotateOverlay(): void {
+    const welcomeOpen = !document.getElementById('mobile-welcome-overlay')?.classList.contains('hidden');
     const shouldShow =
       this.enabled &&
       !this.suppressed &&
+      !welcomeOpen &&
       !this.portraitDismissed &&
       window.innerHeight > window.innerWidth;
     this.rotateOverlay.classList.toggle('hidden', !shouldShow);

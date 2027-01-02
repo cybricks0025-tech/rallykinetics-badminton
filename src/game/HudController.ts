@@ -213,6 +213,7 @@ export class HudController {
   private readonly bwfPlayerArch = document.getElementById('bwf-player-arch')!;
   private readonly radarSweetEllipse = document.getElementById('radar-sweet-ellipse');
   private readonly btnAiProfile = document.getElementById('btn-ai-profile')!;
+  private readonly panelTr = document.querySelector('.panel-tr') as HTMLElement;
   private readonly btnToolsToggle = document.getElementById('btn-tools-toggle')!;
   private readonly toolsDrawer = document.getElementById('tools-drawer')!;
   private readonly bwfOppName = document.getElementById('bwf-opp-name')!;
@@ -283,6 +284,7 @@ export class HudController {
     this.btnMatchMode.addEventListener('click', () => callbacks.onSelectMode('ai'));
     const toggleDrawer = () => {
       const hidden = this.toolsDrawer.classList.toggle('hidden');
+      this.panelTr.classList.toggle('drawer-open', !hidden);
       this.btnToolsToggle.textContent = hidden ? '選單 ▾' : '選單 ▴';
       this.btnToolsToggle.classList.toggle('active', !hidden);
       this.btnAiProfile.classList.toggle('active', !hidden);
@@ -466,7 +468,21 @@ export class HudController {
     document.body.classList.toggle('overlay-panel-open', poseOpen || mocapOpen || replayOpen || statsOpen);
   }
 
+  public closeToolsDrawer(): void {
+    this.toolsDrawer.classList.add('hidden');
+    this.panelTr.classList.remove('drawer-open');
+    this.btnToolsToggle.textContent = '選單 ▾';
+    this.btnToolsToggle.classList.remove('active');
+    this.btnAiProfile.classList.remove('active');
+    this.btnPlayerArchetype.classList.remove('active');
+  }
+
+  public isToolsDrawerOpen(): boolean {
+    return !this.toolsDrawer.classList.contains('hidden');
+  }
+
   public setMatchStatsOpen(open: boolean): void {
+    if (open) this.closeToolsDrawer();
     this.matchStatsPanel.classList.toggle('hidden', !open);
     this.btnMatchStats.classList.toggle('active', open);
     this.syncModalOverlayClass();
@@ -480,6 +496,7 @@ export class HudController {
     this.poseLabPanel.classList.toggle('hidden', !open);
     this.btnPoseLab.classList.toggle('highlight', open);
     if (open) {
+      this.closeToolsDrawer();
       this.mocapPanel.classList.add('hidden');
       this.btnMocap.classList.remove('highlight');
     }
@@ -490,6 +507,7 @@ export class HudController {
     this.mocapPanel.classList.toggle('hidden', !open);
     this.btnMocap.classList.toggle('highlight', open);
     if (open) {
+      this.closeToolsDrawer();
       this.poseLabPanel.classList.add('hidden');
       this.btnPoseLab.classList.remove('highlight');
     }
@@ -923,6 +941,7 @@ export class HudController {
     mode: ReplayMode = 'manual',
     subtitle?: string
   ): void {
+    if (active) this.closeToolsDrawer();
     const isHighlight = active && mode === 'highlight';
     const isManual = active && !isHighlight;
     this.btnReplay.classList.toggle('highlight', active);

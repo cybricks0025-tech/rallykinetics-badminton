@@ -1286,12 +1286,19 @@ window.addEventListener('pointerdown', unlockOnce);
 window.addEventListener('touchstart', unlockOnce, { passive: true });
 window.addEventListener('keydown', unlockOnce);
 
+renderer.domElement.addEventListener('pointerdown', () => {
+  if (hud?.isToolsDrawerOpen()) {
+    hud.closeToolsDrawer();
+  }
+});
+
 const handleViewportResize = () => {
   const { width, height } = getViewportSize();
   document.documentElement.style.setProperty('--app-height', `${height}px`);
   document.documentElement.style.setProperty('--app-width', `${width}px`);
   renderer.setSize(width, height);
   cameraRig.resize(width, height);
+  cameraRig.setMobileLandscapeBroadcast(width > height && height <= 540);
   touchControls.handleViewportChange();
 };
 handleViewportResize();
@@ -1313,7 +1320,9 @@ function animate(now: number): void {
   if (frame.toggleReplayPressed) toggleReplay();
   if (frame.toggleMutePressed) toggleAudio();
   if (frame.escapePressed) {
-    if (hud.isMatchStatsOpen()) {
+    if (hud.isToolsDrawerOpen()) {
+      hud.closeToolsDrawer();
+    } else if (hud.isMatchStatsOpen()) {
       setMatchStatsOpen(false);
     } else if (replay.isActive()) {
       exitReplay();

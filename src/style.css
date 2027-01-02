@@ -2500,13 +2500,13 @@ body.touch-mode .serve-prompt.opp-serve .serve-touch-hint {
   }
 
   .bwf-bug {
-    width: 224px;
+    width: 212px;
+    background: rgba(7, 13, 24, 0.84);
+    border-left-width: 3px;
   }
 
   .contact-radar {
-    min-width: 0;
-    padding: 4px 8px;
-    gap: 7px;
+    display: none;
   }
 
   .radar-svg {
@@ -2558,8 +2558,22 @@ body.touch-mode .serve-prompt.opp-serve .serve-touch-hint {
   .panel-tr {
     top: 8px;
     right: max(8px, env(safe-area-inset-right));
-    max-width: calc(100vw - 246px);
-    padding: 5px 7px;
+    max-width: min(440px, calc(100vw - 16px));
+    padding: 7px 9px;
+    background: rgba(7, 13, 24, 0.92);
+    z-index: 32;
+  }
+
+  .panel-tr:not(.drawer-open) {
+    padding: 3px 4px;
+    background: rgba(7, 13, 24, 0.56);
+    border-radius: 8px;
+    max-width: none;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  }
+
+  .panel-tr:not(.drawer-open) .primary-toolbar > :not(#btn-tools-toggle) {
+    display: none !important;
   }
 
   .primary-toolbar {
@@ -2573,7 +2587,13 @@ body.touch-mode .serve-prompt.opp-serve .serve-touch-hint {
 
   .panel-tr button {
     font-size: 10px;
-    padding: 4px 6px;
+    padding: 4px 6.5px;
+    border-radius: 6px;
+  }
+
+  .panel-tr:not(.drawer-open) #btn-tools-toggle {
+    font-size: 10.5px;
+    padding: 4px 9px;
     border-radius: 6px;
   }
 
@@ -2586,16 +2606,6 @@ body.touch-mode .serve-prompt.opp-serve .serve-touch-hint {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-  }
-
-  .panel-tr {
-    max-width: calc(100vw - 238px);
-  }
-
-  .panel-tr button {
-    font-size: 9.8px;
-    padding: 4px 5.5px;
-    border-radius: 6px;
   }
 
   .replay-bio-tools {
@@ -2642,12 +2652,12 @@ body.touch-mode .serve-prompt.opp-serve .serve-touch-hint {
   }
 
   .toast {
-    top: 90px;
+    top: 48px;
     padding: 3px 11px;
   }
 
   body.demo-active .toast {
-    top: 90px;
+    top: 48px;
   }
 
   .toast-title {

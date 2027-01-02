@@ -21,6 +21,7 @@ export class CameraRig {
 
   // Dynamic BWF follow toggle & 360° replay orbit controls
   private dynamicBwfFollow = true;
+  private mobileLandscapeBroadcast = false;
   private replayActive = false;
   private replayAz = 0.72;
   private replayEl = 0.22;
@@ -109,6 +110,10 @@ export class CameraRig {
 
   public isDynamicBwfFollow(): boolean {
     return this.dynamicBwfFollow;
+  }
+
+  public setMobileLandscapeBroadcast(enabled: boolean): void {
+    this.mobileLandscapeBroadcast = enabled;
   }
 
   public setReplayOrbitActive(
@@ -204,35 +209,48 @@ export class CameraRig {
         MathUtils.clamp(playerPos.z - 4.2, -3.5, 1.5)
       );
     } else if (this.mode === 'bwf') {
-      // Dynamic BWF broadcast TV camera with aspect FOV & bottom-clearance compensation for mobile
-      const wideComp = aspect > 1.85 ? MathUtils.clamp((aspect - 1.85) * 10, 0, 7.0) : 0;
+      // Dynamic BWF broadcast TV camera with elevated full-court mobile landscape framing
+      const wideFactor = MathUtils.clamp((aspect - 1.68) / 0.40, 0, 1);
+      const broadcastBlend = Math.max(wideFactor, this.mobileLandscapeBroadcast ? 1 : 0);
       const narrowComp = aspect < 1.35 ? MathUtils.clamp((1.35 - aspect) * 32, 0, 26) : 0;
-      targetFov = 37 + wideComp + narrowComp;
-      const mobilePullBack = aspect > 1.85
-        ? MathUtils.clamp((aspect - 1.85) * 1.4, 0, 0.85)
-        : aspect < 1.25
-          ? MathUtils.clamp((1.25 - aspect) * 2.2, 0, 1.55)
-          : 0;
-      const mobileBottomLiftZ = aspect > 1.85 ? 0.38 : aspect < 1.25 ? 0.55 : 0;
+      targetFov = 37 + broadcastBlend * 6.0 + narrowComp;
+      const portraitPullBack = aspect < 1.25 ? MathUtils.clamp((1.25 - aspect) * 2.2, 0, 1.55) : 0;
+      const portraitLiftZ = aspect < 1.25 ? 0.55 : 0;
 
       if (this.dynamicBwfFollow) {
         const panX = MathUtils.clamp(playerPos.x * 0.34 + shuttlePos.x * 0.18, -1.35, 1.35);
         const depthShift = Math.tanh((playerPos.z - 3.65) * 0.55);
         const netZoom = MathUtils.clamp((3.4 - Math.abs(shuttlePos.z)) * 0.22, 0, 0.72);
         const shuttleLiftY = MathUtils.clamp((shuttlePos.y - 1.3) * 0.14, 0, 0.52);
+
+        const basePosY = MathUtils.lerp(5.95, 8.25, broadcastBlend) + portraitPullBack * 0.32;
+        const basePosZ = MathUtils.lerp(11.45, 13.15, broadcastBlend) + portraitPullBack;
+        const baseLookY = MathUtils.lerp(1.02, 0.26, broadcastBlend);
+        const baseLookZ = MathUtils.lerp(-0.42, 1.30, broadcastBlend) + portraitLiftZ;
+        const followScale = MathUtils.lerp(1.0, 0.40, broadcastBlend);
+        const panScale = MathUtils.lerp(1.0, 0.62, broadcastBlend);
+
         this.desiredPos.set(
-          panX,
-          5.95 + mobilePullBack * 0.32 + depthShift * 0.32 - netZoom * 0.42,
-          11.45 + mobilePullBack + depthShift * 0.75 - netZoom * 1.05
+          panX * panScale,
+          basePosY + depthShift * 0.32 * followScale - netZoom * 0.42 * followScale,
+          basePosZ + depthShift * 0.75 * followScale - netZoom * 1.05 * followScale
         );
         this.desiredLook.set(
-          panX * 0.55 + shuttlePos.x * 0.08,
-          1.02 + shuttleLiftY,
-          -0.42 + mobileBottomLiftZ + depthShift * 0.65
+          panX * 0.55 * panScale + shuttlePos.x * 0.08,
+          baseLookY + shuttleLiftY * MathUtils.lerp(1.0, 0.85, broadcastBlend),
+          baseLookZ + depthShift * 0.65 * followScale
         );
       } else {
-        this.desiredPos.set(0, 6.1 + mobilePullBack * 0.32, 11.4 + mobilePullBack);
-        this.desiredLook.set(0, 1.05, -0.45 + mobileBottomLiftZ);
+        this.desiredPos.set(
+          0,
+          MathUtils.lerp(6.1, 8.25, broadcastBlend) + portraitPullBack * 0.32,
+          MathUtils.lerp(11.4, 13.15, broadcastBlend) + portraitPullBack
+        );
+        this.desiredLook.set(
+          0,
+          MathUtils.lerp(1.05, 0.25, broadcastBlend),
+          MathUtils.lerp(-0.45, 1.30, broadcastBlend) + portraitLiftZ
+        );
       }
     } else {
       // Biomechanics view: full-body framing when zoomed out, crisp handle close-up when zoomed in!
