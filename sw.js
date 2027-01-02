@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rallykinetics-v3';
+const CACHE_NAME = 'rallykinetics-v4';
 
 const PRECACHE_URLS = [
   './',
